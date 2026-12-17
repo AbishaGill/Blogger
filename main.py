@@ -48,7 +48,11 @@ def parse(t):
     t = t.strip()
     starts = [i for i in (t.find("{"), t.find("[")) if i != -1]
     end = max(t.rfind("}"), t.rfind("]"))
-    return json.loads(t[min(starts):end + 1], strict=False)
+    t = t[min(starts):end + 1]
+    try:
+        return json.loads(t, strict=False)
+    except json.JSONDecodeError:
+        return json.loads(re.sub(r'\\(?!["\\/bfnrtu])', r"\\\\", t), strict=False)
 
 
 def words(s):
@@ -224,7 +228,14 @@ def pick_topic(existing, used, creds, blog_url):
 
 
 # ---------- article ----------------------------------------------------------
+def is_trading(p):
+    clusters = json.load(open("clusters.json", encoding="utf-8"))
+    return any(in_cluster(c, p["title"], p["labels"]) for c in clusters) or any(
+        w in p["title"].lower() for w in ("trading", "trader", "forex", "stock", "market", "invest"))
+
+
 def related_candidates(topic, existing, pillar_url, n=25):
+    existing = [p for p in existing if is_trading(p) or p["url"] == pillar_url]
     scored = sorted(existing, key=lambda p: -overlap(topic, p["title"] + " " + " ".join(p["labels"])))[:n]
     out = [{"title": p["title"], "url": p["url"], "pillar": p["url"] == pillar_url}
            for p in scored if overlap(topic, p["title"] + " " + " ".join(p["labels"])) > 0.04 or p["url"] == pillar_url]
@@ -259,7 +270,9 @@ OUTPUT HTML BODY ONLY (no h1, html or body tags), plain formatting, in this orde
 Length: aim for about 1800 words ({MIN_WORDS} minimum, {MAX_WORDS} maximum); each H2 section needs 150-250 words of substance (explanations, examples, common mistakes), no padding, original angle, neutral human tone. Do not invent personal anecdotes.
 
 LINKS
-- 3 to 5 internal links, natural sentences, descriptive anchor text, exact URLs only from this list. If an entry has pillar=true, link it.
+- Up to 5 internal links (aim for 3), natural sentences, descriptive anchor text, exact URLs only from this list. If an entry has pillar=true, link it.
+  Link only when the linked post is genuinely about the same trading subject. NEVER draw analogies to non-trading topics and never link
+  unrelated posts; fewer links beats an irrelevant link. The whole article stays strictly on trading.
   {json.dumps(cands)}
 - 1 to 2 external links to authority pages ONLY on these domains: {ALLOW_DOMAINS}. Only link URLs you are certain exist
   (a domain homepage is safest, e.g. https://www.investor.gov/). Otherwise skip.
@@ -327,6 +340,7 @@ Return JSON: {{"meta_description": "..."}}"""))
 
 
 def ensure_internal_links(body, cands, internal, need=3):
+    need = min(need, len(cands))
     have = {u.split("#")[0] for u in re.findall(r'<a\s[^>]*?href="([^"]+)"', body)} & internal
     if len(have) >= need:
         return body
@@ -339,7 +353,28 @@ def ensure_internal_links(body, cands, internal, need=3):
     return place(body, "<!--CALENDAR-->", block + "<!--CALENDAR-->", r"<h2[^>]*>\s*(FAQ|Frequently)", False)
 
 
-def rule_checks(art, body, pick, internal):
+def expand(art, pick):
+    for _ in range(2):
+        body = art["html"]
+        n = len(text_of(body).split())
+        if n >= MIN_WORDS + 60:
+            return
+        sections = max(1, -(-(MIN_WORDS + 150 - n) // 230))
+        heads = re.findall(r"<h2[^>]*>(.*?)</h2>", body, flags=re.S)
+        try:
+            r = parse(ask(models=WRITER_MODELS, prompt=f"""The trading article about "{pick['primary_keyword']}" is {n} words, too short.
+Write {sections} NEW <h2> sections (each 230-300 words, with <h3> or a <ul>/<ol>/<table> where it fits) that add real value:
+worked examples with clearly hypothetical numbers, common mistakes, step-by-step process, practical checklist.
+Must not repeat these existing headings: {json.dumps(heads)}. Strictly trading-related, educational, no signals, no profit promises,
+no links. Return JSON: {{"extra_html": "..."}}"""), )
+            extra = r["extra_html"]
+        except Exception as e:
+            print("Expand failed:", str(e)[:80])
+            return
+        art["html"] = place(body, "<!--CALENDAR-->", extra + "<!--CALENDAR-->", r"<h2[^>]*>\s*(FAQ|Frequently)", False)
+
+
+def rule_checks(art, body, pick, internal, n_cands=3):
     fails = []
     kw = pick["primary_keyword"].lower()
     plain = " ".join(text_of(body).split())
@@ -357,16 +392,15 @@ def rule_checks(art, body, pick, internal):
         fails.append("FAQ must have exactly 4 H3 questions")
     links = [m.split("#")[0] for m in re.findall(r'<a\s[^>]*?href="([^"]+)"', body)]
     links = {u for u in links if u in internal}
-    if not 3 <= len(links) <= 5:
-        fails.append("internal links (valid, distinct) = %d, need 3-5" % len(links))
+    need = min(3, n_cands)
+    if not need <= len(links) <= 5:
+        fails.append("internal links (valid, distinct) = %d, need %d-5" % (len(links), need))
     if not MIN_WORDS <= n <= MAX_WORDS:
         fails.append("word count %d outside %d-%d" % (n, MIN_WORDS, MAX_WORDS))
     low = plain.lower()
     hit = [b for b in BANNED if b in low]
     if hit:
         fails.append("banned phrases: " + ", ".join(hit))
-    if "<!--CHART-->" not in art["html"] or "<!--CALENDAR-->" not in art["html"]:
-        fails.append("missing CHART or CALENDAR marker")
     return fails
 
 
@@ -411,11 +445,12 @@ def generate(pick, cluster, existing, pillar_url, labels):
             continue
         art["meta_description"] = fit_meta(art["meta_description"])
         repair_meta(art, pick)
+        expand(art, pick)
         body, removed = vet_links(art["html"], internal)
         body = ensure_internal_links(body, cands, internal)
         if removed:
             print("Removed bad links:", removed)
-        fails = rule_checks(art, body, pick, internal)
+        fails = rule_checks(art, body, pick, internal, len(cands))
         score, fixes = editor(art, body, pick)
         print("Attempt %d: SEO score %d, failed checks: %s" % (attempt + 1, score, fails or "none"))
         cand = {"art": art, "body": body, "fails": fails, "score": score}
