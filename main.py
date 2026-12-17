@@ -48,7 +48,7 @@ def parse(t):
     t = t.strip()
     starts = [i for i in (t.find("{"), t.find("[")) if i != -1]
     end = max(t.rfind("}"), t.rfind("]"))
-    return json.loads(t[min(starts):end + 1])
+    return json.loads(t[min(starts):end + 1], strict=False)
 
 
 def words(s):
@@ -226,7 +226,8 @@ def pick_topic(existing, used, creds, blog_url):
 # ---------- article ----------------------------------------------------------
 def related_candidates(topic, existing, pillar_url, n=25):
     scored = sorted(existing, key=lambda p: -overlap(topic, p["title"] + " " + " ".join(p["labels"])))[:n]
-    out = [{"title": p["title"], "url": p["url"], "pillar": p["url"] == pillar_url} for p in scored]
+    out = [{"title": p["title"], "url": p["url"], "pillar": p["url"] == pillar_url}
+           for p in scored if overlap(topic, p["title"] + " " + " ".join(p["labels"])) > 0.04 or p["url"] == pillar_url]
     if pillar_url and not any(o["pillar"] for o in out):
         pp = next(p for p in existing if p["url"] == pillar_url)
         out.insert(0, {"title": pp["title"], "url": pp["url"], "pillar": True})
@@ -325,12 +326,14 @@ Return JSON: {{"meta_description": "..."}}"""))
             return
 
 
-def ensure_internal_links(body, existing, cands, internal, need=3):
+def ensure_internal_links(body, cands, internal, need=3):
     have = {u.split("#")[0] for u in re.findall(r'<a\s[^>]*?href="([^"]+)"', body)} & internal
     if len(have) >= need:
         return body
-    extra = [c for c in cands if c["url"] not in have][:need - len(have) + 1]
+    extra = [c for c in cands if c["url"] not in have and url_ok(c["url"])][:need - len(have) + 1]
     extra.sort(key=lambda c: not c["pillar"])
+    if not extra:
+        return body
     block = "<h2>Related reading</h2><ul>" + "".join(
         '<li><a href="%s">%s</a></li>' % (c["url"], htmlmod.escape(c["title"])) for c in extra) + "</ul>"
     return place(body, "<!--CALENDAR-->", block + "<!--CALENDAR-->", r"<h2[^>]*>\s*(FAQ|Frequently)", False)
@@ -408,8 +411,8 @@ def generate(pick, cluster, existing, pillar_url, labels):
             continue
         art["meta_description"] = fit_meta(art["meta_description"])
         repair_meta(art, pick)
-        art["html"] = ensure_internal_links(art["html"], existing, cands, internal)
         body, removed = vet_links(art["html"], internal)
+        body = ensure_internal_links(body, cands, internal)
         if removed:
             print("Removed bad links:", removed)
         fails = rule_checks(art, body, pick, internal)
