@@ -287,14 +287,16 @@ symbol (one of {SYMBOLS}), image_query (2-3 words), image_alt (natural alt text 
 _url_cache = {}
 
 
-def url_ok(u):
+def url_ok(u, internal=False):
+    """External: must return 200. Internal (URLs from the Blogger API): only a real 404/410 counts as broken,
+    because Blogger may throttle or redirect requests from CI runners."""
     if u not in _url_cache:
         try:
             r = requests.get(u, headers=UA, timeout=12, allow_redirects=True, stream=True)
-            _url_cache[u] = r.status_code == 200
+            _url_cache[u] = (r.status_code not in (404, 410)) if internal else r.status_code == 200
             r.close()
         except Exception:
-            _url_cache[u] = False
+            _url_cache[u] = internal
     return _url_cache[u]
 
 
@@ -308,7 +310,7 @@ def vet_links(body, internal):
 
     def fix(m):
         u = m.group(1).split("#")[0]
-        good = (u in internal or host_allowed(u)) and url_ok(u)
+        good = (u in internal and url_ok(u, True)) or (host_allowed(u) and url_ok(u))
         if not good:
             removed.append(u)
         return m.group(0) if good else m.group(2)
@@ -344,7 +346,7 @@ def ensure_internal_links(body, cands, internal, need=3):
     have = {u.split("#")[0] for u in re.findall(r'<a\s[^>]*?href="([^"]+)"', body)} & internal
     if len(have) >= need:
         return body
-    extra = [c for c in cands if c["url"] not in have and url_ok(c["url"])][:need - len(have) + 1]
+    extra = [c for c in cands if c["url"] not in have and url_ok(c["url"], True)][:need - len(have) + 1]
     extra.sort(key=lambda c: not c["pillar"])
     if not extra:
         return body
