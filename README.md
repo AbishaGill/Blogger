@@ -2,16 +2,30 @@
 
 Every day at 09:00 PKT, GitHub Actions saves ONE draft to Blogger. It never publishes.
 
+## How it picks a topic
+`clusters.json` defines 8 topic clusters (pillar keyword, seeds, target post count). Each run picks the cluster with the fewest posts vs target,
+writes the missing pillar first, then supporting posts that link to the pillar. Real phrases come from Google autocomplete;
+Gemini (as SEO strategist) proposes 5 candidates and code picks the best one that is not high difficulty, has low cannibalization risk,
+has a 4+ word keyword and is under 60% word overlap with any existing title. `topics_seed.txt` (one keyword per line) is used first.
+
+## Quality gate
+Code checks title length, meta length, keyword in first 100 words, 5+ H2, 4 FAQ, 3-5 internal links, 1400-2200 words, banned phrases.
+Every link is checked (HTTP 200, external only from an authority allowlist). A second Gemini pass scores the draft; up to 2 rewrites.
+Below 80 or any failed check: the draft is still saved with the label `needs-review`.
+
 ## 10-minute daily routine
-1. Blogger > Posts > Drafts > open the new draft. **Use HTML view only**: Compose view can strip the TradingView widget scripts.
-2. Click Preview. Check the chart and economic calendar load.
-3. Replace the yellow **YOUR NOTE** box with 2-3 lines of your own view or experience.
-4. Delete any invented price, stat or date. Check the internal links.
-5. Copy the first line (`<!-- META: ... | SLUG: ... -->`): paste the META text into Search description and the SLUG into Permalink (custom). The API cannot set these. You can then delete that comment.
-6. Edit AUTHOR_NAME / AUTHOR_BIO at the top of `main.py` once.
-7. Publish.
+1. Blogger > Posts > Drafts > open the draft. **Edit in HTML view only** (pencil icon, top-left of the toolbar). Compose view can strip the TradingView scripts.
+2. Read the first HTML comment: META, SLUG, SEO SCORE, failed checks and NUMBERS TO CHECK.
+3. Click Preview: check the chart and economic calendar load.
+4. Replace the bold line `[Add your own view here ...]` with 2-3 lines of your own view or experience.
+5. Verify or delete every number in NUMBERS TO CHECK (prices, percentages, years, dates). Check the links.
+6. Post settings: paste META into Search description, SLUG into Permalink (custom). Delete the comment.
+7. If labelled `needs-review`, read it more carefully, then remove that label.
+8. Publish.
+Set AUTHOR_NAME and AUTHOR_BIO at the top of `main.py` once.
 
 ## Options
-- `topics_seed.txt`: one keyword per line (from Search Console). Unused lines are used first.
-- Dry run: Actions > daily-drafts > Run workflow > tick `dry_run`. Prints the article in the log, inserts nothing.
-- Secrets: BLOGGER_REFRESH_TOKEN, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, BLOG_ID, GEMINI_API_KEY; optional UNSPLASH_ACCESS_KEY or PEXELS_API_KEY for a header photo.
+- Dry run: Actions > daily-drafts > Run workflow > tick `dry_run`. Prints the article, inserts nothing.
+- Search Console (optional): set repo variable `USE_GSC=true`. Needs a refresh token that also has the
+  `webmasters.readonly` scope; otherwise it is skipped silently. It prioritizes queries at positions 8-30 and writes `REFRESH.md`.
+- Secrets: BLOGGER_REFRESH_TOKEN, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, BLOG_ID, GEMINI_API_KEY; optional UNSPLASH_ACCESS_KEY or PEXELS_API_KEY.

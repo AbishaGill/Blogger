@@ -1,4 +1,6 @@
-﻿import os, re, json, time, html as htmlmod
+﻿import os, re, json, time, random, html as htmlmod
+from datetime import date, timedelta
+from urllib.parse import urlparse
 import requests
 from google import genai
 from google.genai import types
@@ -13,12 +15,21 @@ AUTHOR_BIO = "Independent trader writing about risk management and market struct
 MODELS = ["gemini-3.5-flash-lite", "gemini-3.5-flash"]
 SYMBOLS = ["FX:EURUSD", "FX:GBPUSD", "FX:USDJPY", "OANDA:XAUUSD",
            "BITSTAMP:BTCUSD", "SP:SPX", "NASDAQ:NDX", "TVC:DXY"]
+ALLOW_DOMAINS = ["sec.gov", "cftc.gov", "investor.gov", "fca.org.uk", "nfa.futures.org",
+                 "federalreserve.gov", "ecb.europa.eu", "bis.org", "tradingview.com"]
+BANNED = ["guaranteed", "risk free", "risk-free", "sure profit", "buy now", "sell now"]
+MODIFIERS = ["how to", "what is", "best", "vs", "for beginners", "small account", "strategy", "example"]
+MIN_WORDS, MAX_WORDS, PASS_SCORE = 1400, 2200, 80
+UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36"}
+
 DRY_RUN = os.environ.get("DRY_RUN", "").strip().lower() in ("1", "true", "yes")
+USE_GSC = os.environ.get("USE_GSC", "").strip().lower() in ("1", "true", "yes")
 
 client = genai.Client()
 CFG = types.GenerateContentConfig(response_mime_type="application/json")
 
 
+# ---------- helpers ----------------------------------------------------------
 def ask(prompt):
     last = None
     for attempt in range(6):
@@ -43,13 +54,21 @@ def words(s):
     return {w for w in re.findall(r"[a-z0-9]+", s.lower()) if len(w) > 3}
 
 
-def too_close(topic, titles):
-    a = words(topic)
+def overlap(a, b):
+    a, b = words(a), words(b)
+    return len(a & b) / len(a | b) if a and b else 0.0
+
+
+def too_close(topic, titles, limit=0.6):
     for t in titles:
-        b = words(t)
-        if a and b and len(a & b) / len(a | b) >= 0.6:
+        if overlap(topic, t) >= limit:
             return t
     return None
+
+
+def text_of(h):
+    h = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", h, flags=re.S | re.I)
+    return htmlmod.unescape(re.sub(r"<[^>]+>", " ", h))
 
 
 def get_existing(blogger, blog_id):
@@ -64,74 +83,330 @@ def get_existing(blogger, blog_id):
             return posts
 
 
-def pick_topic(existing, used):
+# ---------- topic engine -----------------------------------------------------
+def in_cluster(c, title, labels=()):
+    t = title.lower()
+    return any(l.lower() == c["name"].lower() for l in labels) or any(m in t for m in c["match"])
+
+
+def pick_cluster(clusters, existing, used):
     titles = [p["title"] for p in existing]
-    # 1) owner seed keywords first
+    best = None
+    for c in clusters:
+        n = sum(1 for p in existing if in_cluster(c, p["title"], p["labels"]))
+        n += sum(1 for k in used if in_cluster(c, k) and not too_close(k, titles))  # pending drafts
+        ratio = n / c["target"]
+        print("Cluster %-18s %3d / %d" % (c["name"], n, c["target"]))
+        if best is None or ratio < best[0]:
+            best = (ratio, c)
+    return best[1]
+
+
+def autocomplete(cluster):
+    seeds = random.sample(cluster["seeds"], min(3, len(cluster["seeds"])))
+    mods = random.sample(MODIFIERS, 4)
+    out = []
+    for s in seeds:
+        for m in mods:
+            q = f"{m} {s}" if m in ("how to", "what is", "best") else f"{s} {m}"
+            try:
+                r = requests.get("https://suggestqueries.google.com/complete/search",
+                                 params={"client": "firefox", "q": q}, headers=UA, timeout=8)
+                out += r.json()[1]
+            except Exception:
+                pass
+    out = list(dict.fromkeys(x.strip() for x in out if len(x.split()) >= 3))
+    print("Autocomplete phrases:", len(out))
+    return out[:60]
+
+
+def gsc_data(creds, blog_url, existing, used):
+    """Optional Search Console data. Skips silently if the token lacks the scope."""
+    if not USE_GSC:
+        return [], []
+    try:
+        sc = build("searchconsole", "v1", credentials=creds)
+        host = urlparse(blog_url).netloc
+        site = next((s["siteUrl"] for s in sc.sites().list().execute().get("siteEntry", [])
+                     if host in s["siteUrl"]), None)
+        if not site:
+            return [], []
+        end = date.today() - timedelta(days=3)
+        body = {"startDate": str(end - timedelta(days=90)), "endDate": str(end), "rowLimit": 1000}
+        titles = [p["title"] for p in existing]
+        rows = sc.searchanalytics().query(siteUrl=site, body={**body, "dimensions": ["query"]}).execute().get("rows", [])
+        queries = [r["keys"][0] for r in rows
+                   if r["impressions"] >= 50 and 8 <= r["position"] <= 30
+                   and not too_close(r["keys"][0], titles + used, 0.5)][:15]
+        rows = sc.searchanalytics().query(siteUrl=site, body={**body, "dimensions": ["page"]}).execute().get("rows", [])
+        by_url = {p["url"]: p["title"] for p in existing}
+        refresh = [(by_url[r["keys"][0]], r["keys"][0], int(r["impressions"]), r["ctr"])
+                   for r in rows if r["keys"][0] in by_url and r["impressions"] >= 200 and r["ctr"] < 0.015]
+        refresh.sort(key=lambda x: -x[2])
+        with open("REFRESH.md", "w", encoding="utf-8") as f:
+            f.write("# Posts to refresh (high impressions, low CTR)\n\nGenerated %s. Rewrite title and meta description first.\n\n" % date.today())
+            for t, u, imp, ctr in refresh[:30]:
+                f.write("- [%s](%s): %d impressions, CTR %.2f%%\n" % (t, u, imp, ctr * 100))
+        print("GSC: %d opportunity queries, %d refresh candidates" % (len(queries), len(refresh)))
+        return queries, refresh
+    except Exception:
+        print("GSC skipped.")
+        return [], []
+
+
+def strategist(cluster, pillar_exists, auto, gsc_q, titles, used, rejected):
+    mode = ("Write supporting posts for this cluster (the pillar already exists)." if pillar_exists else
+            "The cluster PILLAR is missing: all 5 candidates must be broad pillar-style guides for: " + cluster["pillar_topic"])
+    out = parse(ask(f"""Act as a senior SEO strategist with 15 years of experience running a trading education blog
+monetized with AdSense. Cluster: {cluster['name']}. {mode}
+Real search phrases (Google autocomplete): {json.dumps(auto)}
+Search Console queries ranking at positions 8-30 that no post targets (prefer these): {json.dumps(gsc_q)}
+Existing post titles (avoid overlap and cannibalization): {json.dumps(titles[-250:])}
+Already used keywords: {json.dumps(used[-100:])}
+Rejected this run: {json.dumps(rejected)}
+Return a JSON list of exactly 5 candidates. Each has keys:
+primary_keyword (4+ words, a real searchable phrase), secondary_keywords (5-8 strings), search_intent,
+why_winnable, difficulty ("low"|"medium"|"high"), monetization_fit, cluster, cannibalization_risk ("low"|"medium"|"high"),
+score (0-100 integer). Educational topics only, no signals."""))
+    return out if isinstance(out, list) else out.get("candidates", [])
+
+
+def choose(cands, titles, used, gsc_q):
+    ok = []
+    for c in cands:
+        try:
+            kw = c["primary_keyword"].strip()
+            if c.get("difficulty", "").lower() == "high" or c.get("cannibalization_risk", "").lower() != "low":
+                continue
+            if len(kw.split()) < 4 or too_close(kw, titles + used):
+                continue
+            bonus = 10 if any(overlap(kw, q) >= 0.5 for q in gsc_q) else 0
+            ok.append((int(c.get("score", 0)) + bonus, c))
+        except Exception:
+            continue
+    return max(ok, key=lambda x: x[0])[1] if ok else None
+
+
+def pick_topic(existing, used, creds, blog_url):
+    titles = [p["title"] for p in existing]
+    clusters = json.load(open("clusters.json", encoding="utf-8"))
+    cluster = pick_cluster(clusters, existing, used)
+    print("Chosen cluster:", cluster["name"])
+    pillar_post = max(existing, key=lambda p: overlap(cluster["pillar_keyword"], p["title"]), default=None)
+    pillar_url = pillar_post["url"] if pillar_post and overlap(cluster["pillar_keyword"], pillar_post["title"]) >= 0.5 else None
+    pillar_exists = bool(pillar_url) or cluster["pillar_keyword"] in used
+    gsc_q, _ = gsc_data(creds, blog_url, existing, used)
+
+    # owner seed file first
     if os.path.exists("topics_seed.txt"):
         for line in open("topics_seed.txt", encoding="utf-8"):
             kw = line.strip()
             if kw and not kw.startswith("#") and kw not in used and not too_close(kw, titles):
                 print("Topic from seed file:", kw)
-                return kw
-    # 2) model suggests, code double-checks overlap
+                return {"primary_keyword": kw, "secondary_keywords": [], "search_intent": "from owner seed file",
+                        "why_winnable": "owner picked it from Search Console", "difficulty": "n/a", "score": "n/a",
+                        "cluster": cluster["name"]}, cluster, pillar_url
+    auto = []
+    try:
+        auto = autocomplete(cluster)
+    except Exception:
+        print("Autocomplete failed, using model-only ideas.")
     rejected = []
-    for _ in range(4):
-        out = parse(ask(f"""You plan content for an educational trading blog.
-Pick ONE new long-tail article topic with clear search intent (beginner or intermediate questions,
-small accounts, risk management, indicators, session timing, position sizing, trading psychology, etc).
-It must NOT overlap or cannibalize any existing post below. If it is close to one, pick another topic.
-Existing posts: {json.dumps(titles[-300:])}
-Already used topics: {json.dumps(used[-100:])}
-Rejected this run: {json.dumps(rejected)}
-Return JSON: {{"topic": "..."}}"""))
-        topic = out["topic"] if isinstance(out, dict) else str(out[0])
-        clash = too_close(topic, titles + used)
-        if not clash:
-            return topic
-        print("Rejected topic (too close to '%s'): %s" % (clash, topic))
-        rejected.append(topic)
-    raise SystemExit("Could not find a non-overlapping topic")
+    for _ in range(3):
+        cands = strategist(cluster, pillar_exists, auto, gsc_q, titles, used, rejected)
+        pick = choose(cands, titles, used, gsc_q)
+        if pick:
+            return pick, cluster, pillar_url
+        rejected += [c.get("primary_keyword", "") for c in cands]
+        print("No candidate passed the filters, retrying.")
+    raise SystemExit("No acceptable topic found")
 
 
-def related_candidates(topic, existing, n=25):
-    tw = words(topic)
-    scored = sorted(existing, key=lambda p: -len(tw & words(p["title"] + " " + " ".join(p["labels"]))))
-    return scored[:n]
+# ---------- article ----------------------------------------------------------
+def related_candidates(topic, existing, pillar_url, n=25):
+    scored = sorted(existing, key=lambda p: -overlap(topic, p["title"] + " " + " ".join(p["labels"])))[:n]
+    out = [{"title": p["title"], "url": p["url"], "pillar": p["url"] == pillar_url} for p in scored]
+    if pillar_url and not any(o["pillar"] for o in out):
+        pp = next(p for p in existing if p["url"] == pillar_url)
+        out.insert(0, {"title": pp["title"], "url": pp["url"], "pillar": True})
+    return out
 
 
-def write_article(topic, candidates):
-    return parse(ask(f"""Write an educational trading article for a blog about: {topic}
+def write_article(pick, cluster, cands, labels, prior=None, feedback=None):
+    revise = ""
+    if prior:
+        revise = f"""
+REVISION: improve the previous draft instead of starting over. Fix every issue below and keep what already works.
+Issues: {json.dumps(feedback)}
+Previous draft html: {prior['html']}
+"""
+    return parse(ask(f"""Act as a senior SEO content writer (15 years experience) for an educational trading blog.
+Write an article for primary keyword: "{pick['primary_keyword']}"
+Secondary keywords: {json.dumps(pick.get('secondary_keywords', []))}. Search intent: {pick.get('search_intent', '')}. Cluster: {cluster['name']}.
 
-STRUCTURE (HTML body only, no <h1>, no <html>/<body>):
-1. Answer-first intro: first 2-3 sentences directly answer the search query.
-2. Then the marker <!--CHART--> on its own line.
-3. A key takeaways box: <div class="key-takeaways" style="background:#f4f8ff;border-left:4px solid #1a73e8;padding:14px 18px;margin:18px 0"><strong>Key takeaways</strong><ul>3-5 <li>...</li></ul></div>
-4. Body with H2 and H3 headings, short paragraphs (2-3 sentences), lists where useful.
-5. A how-to / step-by-step section (<ol>) where relevant to the topic.
-6. The marker <!--CALENDAR--> on its own line right before the FAQ.
-7. FAQ: <h2>FAQ</h2> with exactly 4 questions as <h3> and short answers.
-8. Final risk disclaimer paragraph (educational only, not financial advice, trading carries risk of loss).
-Length 1500-2000 words. No filler, no repeated points.
+OUTPUT HTML BODY ONLY (no h1, html or body tags), plain formatting, in this order:
+1. Intro (2-3 short sentences). The exact primary keyword must appear within the first 100 words.
+2. Marker <!--CHART--> on its own line.
+3. <h2>Key takeaways</h2> followed by a normal <ul> with 3-5 <li>.
+4. First real <h2> (contains the primary or a secondary keyword), then IMMEDIATELY a direct answer paragraph of 40-55 words.
+5. Further sections: at least 5 <h2> in total (counting Key takeaways and FAQ), <h3> where useful. Use secondary keywords and related
+   entities naturally in headings, no stuffing. Use a <table> or numbered <ol> steps where the search intent fits. Short paragraphs.
+6. Marker <!--CALENDAR--> on its own line right before the FAQ.
+7. <h2>FAQ</h2> with exactly 4 questions as <h3>, phrased the way people search, each with a short answer paragraph.
+8. Final <p> risk disclaimer (educational only, not financial advice, trading carries risk of loss).
+Length {MIN_WORDS}-{MAX_WORDS} words, no padding, original angle, neutral human tone. Do not invent personal anecdotes.
 
-RULES
-- Never give buy/sell signals or trade calls, never promise profit.
-- Never invent prices, statistics, dates, or named studies. Use generic numbers only as clearly labelled examples.
-- Educational, neutral, human tone. Leave room for personal experience (do not fake personal anecdotes).
-- Internal links: choose 2-3 from the list below that are genuinely relevant and link them naturally inside body
-  sentences with descriptive anchor text, as <a href="URL">anchor</a>. Use ONLY URLs from this list, exact match.
-  Candidates: {json.dumps([{"title": c["title"], "url": c["url"]} for c in candidates])}
+LINKS
+- 3 to 5 internal links, natural sentences, descriptive anchor text, exact URLs only from this list. If an entry has pillar=true, link it.
+  {json.dumps(cands)}
+- 1 to 2 external links to authority pages ONLY on these domains: {ALLOW_DOMAINS}. Only link URLs you are certain exist
+  (a domain homepage is safest, e.g. https://www.investor.gov/). Otherwise skip.
+HARD RULES: never give buy/sell signals, never promise profit, never invent prices, statistics, dates or study names
+(generic numbers only if clearly labelled as hypothetical examples). Never use the words: {BANNED}.
+{revise}
+Return JSON with keys: title (under 60 chars, primary keyword near the front), meta_description (150-155 characters exactly),
+slug (short, contains keyword, lowercase-hyphenated), labels (2-3 topical labels; reuse these existing labels where relevant: {json.dumps(labels)}),
+symbol (one of {SYMBOLS}), image_query (2-3 words), image_alt (natural alt text containing the topic), html."""))
 
-Return valid JSON with keys:
-title (under 60 chars), meta_description (under 155 chars), slug (lowercase-hyphenated, 3-6 words),
-labels (3-5 strings), symbol (one of {SYMBOLS}, most relevant to the topic),
-image_query (2-3 English words for a stock photo search), image_alt (descriptive alt text), html (the body)."""))
+
+_url_cache = {}
 
 
+def url_ok(u):
+    if u not in _url_cache:
+        try:
+            r = requests.get(u, headers=UA, timeout=12, allow_redirects=True, stream=True)
+            _url_cache[u] = r.status_code == 200
+            r.close()
+        except Exception:
+            _url_cache[u] = False
+    return _url_cache[u]
+
+
+def host_allowed(u):
+    h = (urlparse(u).hostname or "").lower()
+    return any(h == d or h.endswith("." + d) for d in ALLOW_DOMAINS)
+
+
+def vet_links(body, internal):
+    removed = []
+
+    def fix(m):
+        u = m.group(1).split("#")[0]
+        good = (u in internal or host_allowed(u)) and url_ok(u)
+        if not good:
+            removed.append(u)
+        return m.group(0) if good else m.group(2)
+    body = re.sub(r'<a\s[^>]*?href="([^"]+)"[^>]*>(.*?)</a>', fix, body, flags=re.S)
+    return body, removed
+
+
+def fit_meta(m):
+    m = " ".join(m.split())
+    if len(m) > 155:
+        m = m[:155].rsplit(" ", 1)[0].rstrip(",;:- ")
+        m = m if m.endswith(".") else m.rstrip(".") + "."
+    return m
+
+
+def rule_checks(art, body, pick, internal):
+    fails = []
+    kw = pick["primary_keyword"].lower()
+    plain = " ".join(text_of(body).split())
+    n = len(plain.split())
+    if len(art["title"]) > 60:
+        fails.append("title is %d chars, must be under 60" % len(art["title"]))
+    if not 150 <= len(art["meta_description"]) <= 155:
+        fails.append("meta_description is %d chars, must be 150-155" % len(art["meta_description"]))
+    if kw not in " ".join(plain.split()[:100]).lower():
+        fails.append("exact primary keyword '%s' missing from first 100 words" % kw)
+    if len(re.findall(r"<h2", body, re.I)) < 5:
+        fails.append("needs at least 5 H2 sections")
+    faq = re.split(r"<h2[^>]*>\s*(?:FAQ|Frequently)", body, flags=re.I)
+    if len(faq) < 2 or len(re.findall(r"<h3", faq[-1], re.I)) != 4:
+        fails.append("FAQ must have exactly 4 H3 questions")
+    links = [m.split("#")[0] for m in re.findall(r'<a\s[^>]*?href="([^"]+)"', body)]
+    links = {u for u in links if u in internal}
+    if not 3 <= len(links) <= 5:
+        fails.append("internal links (valid, distinct) = %d, need 3-5" % len(links))
+    if not MIN_WORDS <= n <= MAX_WORDS:
+        fails.append("word count %d outside %d-%d" % (n, MIN_WORDS, MAX_WORDS))
+    low = plain.lower()
+    hit = [b for b in BANNED if b in low]
+    if hit:
+        fails.append("banned phrases: " + ", ".join(hit))
+    if "<!--CHART-->" not in art["html"] or "<!--CALENDAR-->" not in art["html"]:
+        fails.append("missing CHART or CALENDAR marker")
+    return fails
+
+
+def editor(art, body, pick):
+    try:
+        r = parse(ask(f"""You are a strict senior SEO editor. Score this trading blog draft 0-100 against this spec and give concrete fixes.
+Spec: title under 60 chars with primary keyword "{pick['primary_keyword']}" near the front; exact keyword in first 100 words;
+40-55 word direct answer under the first H2; 5+ H2; secondary keywords {json.dumps(pick.get('secondary_keywords', []))} used naturally in headings;
+table or steps where the intent fits; 4 FAQ as real searches; 3-5 internal links with descriptive anchors; no stuffing, no padding, no signals,
+no profit promises, no invented numbers; helpful, original, risk disclaimer present.
+Title: {art['title']}
+Meta: {art['meta_description']}
+HTML: {body}
+Return JSON: {{"score": int, "fixes": [short concrete fixes, max 8]}}"""))
+        return int(r.get("score", 0)), [str(x) for x in r.get("fixes", [])][:8]
+    except Exception as e:
+        print("Editor pass failed:", str(e)[:80])
+        return 0, ["editor pass failed"]
+
+
+def audit_numbers(body):
+    t = " ".join(text_of(body).split())
+    pats = [r"\$\s?\d[\d,]*(?:\.\d+)?(?:\s?(?:k|m|million|billion))?", r"\d+(?:\.\d+)?\s?%",
+            r"\b(?:19|20)\d{2}\b",
+            r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s\d{1,2}(?:,\s?\d{4})?"]
+    found = []
+    for p in pats:
+        found += re.findall(p, t)
+    return list(dict.fromkeys(f.strip() for f in found))[:30]
+
+
+def generate(pick, cluster, existing, pillar_url, labels):
+    internal = {p["url"] for p in existing}
+    cands = related_candidates(pick["primary_keyword"], existing, pillar_url)
+    best, prior, feedback = None, None, None
+    for attempt in range(3):
+        try:
+            art = write_article(pick, cluster, cands, labels, prior, feedback)
+            art["html"], art["title"], art["meta_description"]
+        except Exception as e:
+            print("Generation error:", str(e)[:100])
+            continue
+        art["meta_description"] = fit_meta(art["meta_description"])
+        body, removed = vet_links(art["html"], internal)
+        if removed:
+            print("Removed bad links:", removed)
+        fails = rule_checks(art, body, pick, internal)
+        score, fixes = editor(art, body, pick)
+        print("Attempt %d: SEO score %d, failed checks: %s" % (attempt + 1, score, fails or "none"))
+        cand = {"art": art, "body": body, "fails": fails, "score": score}
+        if best is None or (len(fails), -score) < (len(best["fails"]), -best["score"]):
+            best = cand
+        if not fails and score >= PASS_SCORE:
+            break
+        prior = {"html": art["html"]}
+        feedback = fails + fixes
+        if removed:
+            feedback.append("these links were broken or not allowed and removed, replace with valid ones: %s" % removed)
+    if best is None:
+        raise SystemExit("Article generation failed")
+    return best
+
+
+# ---------- assembling the post ----------------------------------------------
 def tv_chart(symbol):
     cfg = json.dumps({"autosize": True, "symbol": symbol, "interval": "D", "timezone": "Etc/UTC",
-                      "theme": "light", "style": "1", "locale": "en", "allow_symbol_change": True,
+                      "theme": "light", "style": "1", "locale": "en", "allow_symbol_change": False,
+                      "hide_side_toolbar": True, "hide_volume": True, "save_image": False, "details": False,
                       "support_host": "https://www.tradingview.com"})
-    return ('<div class="tradingview-widget-container" style="height:520px;width:100%;margin:20px 0">'
+    return ('<div class="tradingview-widget-container" style="height:560px;width:100%;margin:28px 0">'
             '<div class="tradingview-widget-container__widget" style="height:calc(100% - 32px);width:100%"></div>'
             '<div class="tradingview-widget-copyright"><a href="https://www.tradingview.com/" rel="noopener nofollow" target="_blank">'
             '<span>Track all markets on TradingView</span></a></div>'
@@ -140,9 +415,9 @@ def tv_chart(symbol):
 
 
 def tv_calendar():
-    cfg = json.dumps({"colorTheme": "light", "isTransparent": False, "width": "100%", "height": "450",
+    cfg = json.dumps({"colorTheme": "light", "isTransparent": False, "width": "100%", "height": "500",
                       "locale": "en", "importanceFilter": "-1,0,1", "currencyFilter": "USD,EUR,GBP,JPY"})
-    return ('<div class="tradingview-widget-container" style="height:450px;width:100%;margin:20px 0">'
+    return ('<div class="tradingview-widget-container" style="height:500px;width:100%;margin:28px 0">'
             '<div class="tradingview-widget-container__widget"></div>'
             '<div class="tradingview-widget-copyright"><a href="https://www.tradingview.com/economic-calendar/" rel="noopener nofollow" target="_blank">'
             '<span>Economic calendar by TradingView</span></a></div>'
@@ -171,7 +446,7 @@ def header_image(query, alt):
             p = r.json()["results"][0]
             u = p["user"]
             return ('<figure style="margin:0 0 20px"><img src="%s" alt="%s" style="width:100%%;height:auto"/>'
-                    '<figcaption style="font-size:12px;color:#666">Photo by <a href="%s?utm_source=blog&amp;utm_medium=referral" rel="nofollow">%s</a> on '
+                    '<figcaption style="font-size:12px">Photo by <a href="%s?utm_source=blog&amp;utm_medium=referral" rel="nofollow">%s</a> on '
                     '<a href="https://unsplash.com/?utm_source=blog&amp;utm_medium=referral" rel="nofollow">Unsplash</a></figcaption></figure>'
                     % (p["urls"]["regular"], htmlmod.escape(alt, True), u["links"]["html"], htmlmod.escape(u["name"])))
         key = os.environ.get("PEXELS_API_KEY")
@@ -182,7 +457,7 @@ def header_image(query, alt):
             r.raise_for_status()
             p = r.json()["photos"][0]
             return ('<figure style="margin:0 0 20px"><img src="%s" alt="%s" style="width:100%%;height:auto"/>'
-                    '<figcaption style="font-size:12px;color:#666">Photo by <a href="%s" rel="nofollow">%s</a> on '
+                    '<figcaption style="font-size:12px">Photo by <a href="%s" rel="nofollow">%s</a> on '
                     '<a href="https://www.pexels.com" rel="nofollow">Pexels</a></figcaption></figure>'
                     % (p["src"]["large"], htmlmod.escape(alt, True), p["photographer_url"], htmlmod.escape(p["photographer"])))
     except Exception as e:
@@ -190,37 +465,41 @@ def header_image(query, alt):
     return ""
 
 
-NOTE_BOX = ('<div style="background:#fff8e1;border:2px dashed #f9a825;padding:14px 18px;margin:18px 0">'
-            '<strong>YOUR NOTE:</strong> add 2 to 3 lines of your own view or experience here, then delete this box.</div>')
+NOTE_LINE = "<p><b>[Add your own view here, 2 to 3 lines, then delete this line]</b></p>"
 
 
-def author_box():
-    return ('<div style="border-top:1px solid #ddd;margin-top:30px;padding-top:14px"><strong>About the author: %s</strong><br>%s</div>'
-            % (htmlmod.escape(AUTHOR_NAME), htmlmod.escape(AUTHOR_BIO)))
+def author_block():
+    return "<hr/><p><b>%s</b></p><p>%s</p>" % (htmlmod.escape(AUTHOR_NAME), htmlmod.escape(AUTHOR_BIO))
 
 
-def clean_links(body, allowed):
-    # keep only internal links that exist on the blog; unwrap anything else
-    return re.sub(r'<a\s+href="([^"]+)"[^>]*>(.*?)</a>',
-                  lambda m: m.group(0) if m.group(1) in allowed else m.group(2), body, flags=re.S)
-
-
-def build_body(art, existing):
-    body = art["html"]
-    body = clean_links(body, {p["url"] for p in existing})
+def build_post(best, pick, cluster):
+    art, body, fails, score = best["art"], best["body"], best["fails"], best["score"]
+    numbers = audit_numbers(body)
     symbol = art.get("symbol") if art.get("symbol") in SYMBOLS else "FX:EURUSD"
-    body = place(body, "<!--CHART-->", tv_chart(symbol), r"</p>", True)
+    updated = "<p><em>Last updated: %s</em></p>" % date.today().strftime("%B %Y")
+    body = place(body, "<!--CHART-->", updated + tv_chart(symbol), r"</p>", True)
     body = place(body, "<!--CALENDAR-->", tv_calendar(), r"<h2[^>]*>\s*(FAQ|Frequently)", False)
-    # YOUR NOTE box near the top: after key takeaways if present, else after first paragraph
-    m = re.search(r'class="key-takeaways".*?</div>', body, re.S)
-    if m:
-        body = body[:m.end()] + NOTE_BOX + body[m.end():]
-    else:
-        body = NOTE_BOX + body
+    m = re.search(r"<h2[^>]*>\s*Key takeaways.*?</ul>", body, re.S | re.I)
+    body = body[:m.end()] + NOTE_LINE + body[m.end():] if m else NOTE_LINE + body
     img = header_image(art.get("image_query", "trading charts"), art.get("image_alt", art["title"]))
-    meta = " ".join(art["meta_description"].split())[:155].replace("--", "-")
+
+    clean = lambda s: " ".join(str(s).split()).replace("--", "-")
     slug = re.sub(r"[^a-z0-9-]+", "-", art.get("slug", "").lower()).strip("-")
-    return "<!-- META: %s | SLUG: %s -->\n" % (meta, slug) + img + body + author_box()
+    needs_review = bool(fails) or score < PASS_SCORE
+    comment = ("<!--\nMETA: %s\nSLUG: %s\nPRIMARY KEYWORD: %s\nSECONDARY KEYWORDS: %s\nSEO SCORE: %d%s\nNUMBERS TO CHECK: %s\n-->\n"
+               % (clean(art["meta_description"]), slug, clean(pick["primary_keyword"]),
+                  clean(", ".join(pick.get("secondary_keywords", []))), score,
+                  (" (failed checks: %s)" % clean("; ".join(fails))) if fails else "",
+                  clean(" | ".join(numbers)) or "none found"))
+
+    labels = [cluster["name"]]
+    for l in art.get("labels", []):
+        if l.lower() not in [x.lower() for x in labels]:
+            labels.append(l)
+    labels = labels[:4 if needs_review else 5]
+    if needs_review:
+        labels.append("needs-review")
+    return comment + img + body + author_block(), labels, needs_review
 
 
 def main():
@@ -233,31 +512,33 @@ def main():
 
     existing = get_existing(blogger, blog_id)
     print("Existing live posts:", len(existing))
-    topic = pick_topic(existing, used)
-    print("Topic:", topic)
+    blog_url = blogger.blogs().get(blogId=blog_id, fields="url").execute()["url"]
+    pick, cluster, pillar_url = pick_topic(existing, used, creds, blog_url)
+    print("TOPIC: %s | cluster %s | intent: %s | difficulty %s | score %s\nWHY: %s" % (
+        pick["primary_keyword"], cluster["name"], pick.get("search_intent"), pick.get("difficulty"),
+        pick.get("score"), pick.get("why_winnable")))
 
-    art = None
-    for _ in range(3):
-        try:
-            art = write_article(topic, related_candidates(topic, existing))
-            art["html"], art["title"], art["meta_description"]
-            break
-        except Exception as e:
-            print("Parse or API error, retrying:", str(e)[:100])
-            art = None
-    if art is None:
-        raise SystemExit("Article generation failed")
+    freq = {}
+    for p in existing:
+        for l in p["labels"]:
+            freq[l] = freq.get(l, 0) + 1
+    labels = sorted(freq, key=lambda l: -freq[l])[:60]
 
-    body = build_body(art, existing)
+    best = generate(pick, cluster, existing, pillar_url, labels)
+    body, post_labels, needs_review = build_post(best, pick, cluster)
+    title = best["art"]["title"]
+    print("RESULT: title=%r seo_score=%d needs_review=%s failed_checks=%s" % (
+        title, best["score"], needs_review, best["fails"] or "none"))
+
     if DRY_RUN:
-        print("DRY RUN, not inserting.\nTITLE:", art["title"], "\nLABELS:", art.get("labels"))
+        print("DRY RUN, not inserting. LABELS:", post_labels)
         print(body)
         return
     blogger.posts().insert(blogId=blog_id, isDraft=True,
-                           body={"title": art["title"], "content": body, "labels": art.get("labels", [])}).execute()
-    used.append(topic)
+                           body={"title": title, "content": body, "labels": post_labels}).execute()
+    used.append(pick["primary_keyword"])
     json.dump(used, open("used.json", "w"), indent=1)
-    print("Draft saved:", art["title"])
+    print("Draft saved:", title)
 
 
 if __name__ == "__main__":
