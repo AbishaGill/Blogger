@@ -19,6 +19,7 @@ ALLOW_DOMAINS = ["sec.gov", "cftc.gov", "investor.gov", "fca.org.uk", "nfa.futur
                  "federalreserve.gov", "ecb.europa.eu", "bis.org", "tradingview.com"]
 BANNED = ["guaranteed", "risk free", "risk-free", "sure profit", "buy now", "sell now"]
 MODIFIERS = ["how to", "what is", "best", "vs", "for beginners", "small account", "strategy", "example"]
+WRITER_MODELS = ["gemini-3.5-flash", "gemini-3.5-flash-lite"]
 MIN_WORDS, MAX_WORDS, PASS_SCORE = 1400, 2200, 80
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36"}
 
@@ -30,10 +31,10 @@ CFG = types.GenerateContentConfig(response_mime_type="application/json")
 
 
 # ---------- helpers ----------------------------------------------------------
-def ask(prompt):
+def ask(prompt, models=None):
     last = None
     for attempt in range(6):
-        for m in MODELS:
+        for m in (models or MODELS):
             try:
                 return client.models.generate_content(model=m, contents=prompt, config=CFG).text
             except Exception as e:
@@ -240,7 +241,7 @@ REVISION: improve the previous draft instead of starting over. Fix every issue b
 Issues: {json.dumps(feedback)}
 Previous draft html: {prior['html']}
 """
-    return parse(ask(f"""Act as a senior SEO content writer (15 years experience) for an educational trading blog.
+    return parse(ask(models=WRITER_MODELS, prompt=f"""Act as a senior SEO content writer (15 years experience) for an educational trading blog.
 Write an article for primary keyword: "{pick['primary_keyword']}"
 Secondary keywords: {json.dumps(pick.get('secondary_keywords', []))}. Search intent: {pick.get('search_intent', '')}. Cluster: {cluster['name']}.
 
@@ -254,7 +255,7 @@ OUTPUT HTML BODY ONLY (no h1, html or body tags), plain formatting, in this orde
 6. Marker <!--CALENDAR--> on its own line right before the FAQ.
 7. <h2>FAQ</h2> with exactly 4 questions as <h3>, phrased the way people search, each with a short answer paragraph.
 8. Final <p> risk disclaimer (educational only, not financial advice, trading carries risk of loss).
-Length {MIN_WORDS}-{MAX_WORDS} words, no padding, original angle, neutral human tone. Do not invent personal anecdotes.
+Length: aim for about 1800 words ({MIN_WORDS} minimum, {MAX_WORDS} maximum); each H2 section needs 150-250 words of substance (explanations, examples, common mistakes), no padding, original angle, neutral human tone. Do not invent personal anecdotes.
 
 LINKS
 - 3 to 5 internal links, natural sentences, descriptive anchor text, exact URLs only from this list. If an entry has pillar=true, link it.
@@ -307,6 +308,32 @@ def fit_meta(m):
         m = m[:155].rsplit(" ", 1)[0].rstrip(",;:- ")
         m = m if m.endswith(".") else m.rstrip(".") + "."
     return m
+
+
+def repair_meta(art, pick):
+    for _ in range(3):
+        n = len(art["meta_description"])
+        if 150 <= n <= 155:
+            return
+        try:
+            r = parse(ask(f"""Rewrite this meta description to be 150-155 characters long (count carefully, it is currently {n}).
+Keep the keyword "{pick['primary_keyword']}", make it a compelling search snippet, no quotes.
+Current: {art['meta_description']}
+Return JSON: {{"meta_description": "..."}}"""))
+            art["meta_description"] = fit_meta(r["meta_description"])
+        except Exception:
+            return
+
+
+def ensure_internal_links(body, existing, cands, internal, need=3):
+    have = {u.split("#")[0] for u in re.findall(r'<a\s[^>]*?href="([^"]+)"', body)} & internal
+    if len(have) >= need:
+        return body
+    extra = [c for c in cands if c["url"] not in have][:need - len(have) + 1]
+    extra.sort(key=lambda c: not c["pillar"])
+    block = "<h2>Related reading</h2><ul>" + "".join(
+        '<li><a href="%s">%s</a></li>' % (c["url"], htmlmod.escape(c["title"])) for c in extra) + "</ul>"
+    return place(body, "<!--CALENDAR-->", block + "<!--CALENDAR-->", r"<h2[^>]*>\s*(FAQ|Frequently)", False)
 
 
 def rule_checks(art, body, pick, internal):
@@ -380,6 +407,8 @@ def generate(pick, cluster, existing, pillar_url, labels):
             print("Generation error:", str(e)[:100])
             continue
         art["meta_description"] = fit_meta(art["meta_description"])
+        repair_meta(art, pick)
+        art["html"] = ensure_internal_links(art["html"], existing, cands, internal)
         body, removed = vet_links(art["html"], internal)
         if removed:
             print("Removed bad links:", removed)
@@ -393,6 +422,8 @@ def generate(pick, cluster, existing, pillar_url, labels):
             break
         prior = {"html": art["html"]}
         feedback = fails + fixes
+        feedback.append("current word count is %d; expand every section with concrete explanation and examples to reach about 1800 words"
+                        % len(text_of(body).split()))
         if removed:
             feedback.append("these links were broken or not allowed and removed, replace with valid ones: %s" % removed)
     if best is None:
