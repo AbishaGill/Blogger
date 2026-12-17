@@ -1,4 +1,4 @@
-import os, re, json, time, html as htmlmod
+﻿import os, re, json, time, html as htmlmod
 import requests
 from google import genai
 from google.genai import types
@@ -55,7 +55,7 @@ def too_close(topic, titles):
 def get_existing(blogger, blog_id):
     posts, token = [], None
     while True:
-        r = blogger.posts().list(blogId=blog_id, status="live", maxResults=500, fetchBodies=False,
+        r = blogger.posts().list(blogId=blog_id, status="LIVE", maxResults=500, fetchBodies=False,
                                  pageToken=token, fields="nextPageToken,items(title,url,labels)").execute()
         posts += [{"title": p["title"], "url": p["url"], "labels": p.get("labels", [])}
                   for p in r.get("items", [])]
