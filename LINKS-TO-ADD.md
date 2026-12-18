@@ -1,0 +1,7 @@
+# Older posts that should link to each new draft
+
+After you publish a draft, add one natural link to it in each post below (edit by hand in Blogger, HTML view). Nothing here is edited automatically.
+
+## How to Choose Trading Platforms and Tools: A Complete Guide (2026-12-18)
+Draft slug: `how-to-choose-trading-platforms-and-tools`. Suggested anchor text: "how to choose trading platforms and tools"
+- [Foundations of Trading: Beginner Tips and Techniques](https://faheemjamal.blogspot.com/2024/06/foundations-of-trading-beginner-tips.html)
