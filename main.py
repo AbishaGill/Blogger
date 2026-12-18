@@ -9,8 +9,8 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 
 # ---- Edit these -------------------------------------------------------------
-AUTHOR_NAME = "Your Name"
-AUTHOR_BIO = "Independent trader writing about risk management and market structure. Educational content only."
+AUTHOR_NAME = "Faheem Jamal"
+AUTHOR_BIO = "Faheem Jamal writes about forex, crypto, and stock markets, with a focus on risk management and trading discipline. Educational content only, not financial advice."
 # -----------------------------------------------------------------------------
 
 MODELS = ["gemini-3.5-flash-lite", "gemini-3.5-flash"]
