@@ -1,4 +1,4 @@
-﻿import os, re, json, time, random, html as htmlmod
+﻿import os, re, csv, json, time, random, html as htmlmod
 from datetime import date, timedelta
 from urllib.parse import urlparse
 import requests
@@ -20,6 +20,15 @@ ALLOW_DOMAINS = ["sec.gov", "cftc.gov", "investor.gov", "fca.org.uk", "nfa.futur
 BANNED = ["guaranteed", "risk free", "risk-free", "sure profit", "buy now", "sell now"]
 MODIFIERS = ["how to", "what is", "best", "vs", "for beginners", "small account", "strategy", "example"]
 WRITER_MODELS = ["gemini-3.5-flash", "gemini-3.5-flash-lite"]
+NEWSLETTER_ENDPOINT = "https://assets.mailerlite.com/jsonp/ACCOUNT_ID/forms/FORM_ID/subscribe"  # keep in sync with newsletter-popup.html
+NEWSLETTER_EMAIL_FIELD = "fields[email]"       # Brevo: EMAIL
+NEWSLETTER_SOURCE_FIELD = "fields[source_url]"
+NEWSLETTER_EXTRA = {"ml-submit": "1", "anticsrf": "true"}  # Brevo: {}
+PRIVACY_URL = "/p/privacy-policy.html"
+DISCLAIMER = ("<p><em>Disclaimer: this content is educational and is not financial advice. "
+              "Trading involves risk of loss.</em></p>")
+AFFILIATE_DISCLOSURE = ("<p><em>Affiliate disclosure: some links on this page may be affiliate links. "
+                        "I may earn a commission at no extra cost to you.</em></p>")
 MIN_WORDS, MAX_WORDS, PASS_SCORE = 1400, 2200, 80
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36"}
 
@@ -258,15 +267,18 @@ Write an article for primary keyword: "{pick['primary_keyword']}"
 Secondary keywords: {json.dumps(pick.get('secondary_keywords', []))}. Search intent: {pick.get('search_intent', '')}. Cluster: {cluster['name']}.
 
 OUTPUT HTML BODY ONLY (no h1, html or body tags), plain formatting, in this order:
-1. Intro (2-3 short sentences). The exact primary keyword must appear within the first 100 words.
+1. Intro under 80 words (2-3 short sentences). The exact primary keyword must appear in it.
 2. Marker <!--CHART--> on its own line.
 3. <h2>Key takeaways</h2> followed by a normal <ul> with 3-5 <li>.
 4. First real <h2> (contains the primary or a secondary keyword), then IMMEDIATELY a direct answer paragraph of 40-55 words.
-5. Further sections: at least 5 <h2> in total (counting Key takeaways and FAQ), <h3> where useful. Use secondary keywords and related
+5. Further sections: 5 to 7 <h2> in total (counting Key takeaways and FAQ), never more than 7, <h3> where useful. Paragraphs of 2-3 sentences, never a wall of text. Use secondary keywords and related
    entities naturally in headings, no stuffing. Use a <table> or numbered <ol> steps where the search intent fits. Short paragraphs.
 6. Marker <!--CALENDAR--> on its own line right before the FAQ.
 7. <h2>FAQ</h2> with exactly 4 questions as <h3>, phrased the way people search, each with a short answer paragraph.
 8. Final <p> risk disclaimer (educational only, not financial advice, trading carries risk of loss).
+9. AFFILIATE placeholders: in the body (not intro, not FAQ) write exactly 1 or 2 placeholders in the form [AFFILIATE: product type]
+   (for example [AFFILIATE: charting platform], [AFFILIATE: trading journal software]) inside a sentence where a tool recommendation fits
+   naturally. Never invent a URL, brand claim or price for them.
 Length: aim for about 1800 words ({MIN_WORDS} minimum, {MAX_WORDS} maximum); each H2 section needs 150-250 words of substance (explanations, examples, common mistakes), no padding, original angle, neutral human tone. Do not invent personal anecdotes.
 
 LINKS
@@ -350,7 +362,7 @@ def ensure_internal_links(body, cands, internal, need=3):
     extra.sort(key=lambda c: not c["pillar"])
     if not extra:
         return body
-    block = "<h2>Related reading</h2><ul>" + "".join(
+    block = "<h3>Related reading</h3><ul>" + "".join(
         '<li><a href="%s">%s</a></li>' % (c["url"], htmlmod.escape(c["title"])) for c in extra) + "</ul>"
     return place(body, "<!--CALENDAR-->", block + "<!--CALENDAR-->", r"<h2[^>]*>\s*(FAQ|Frequently)", False)
 
@@ -363,9 +375,15 @@ def expand(art, pick):
             return
         sections = max(1, -(-(MIN_WORDS + 150 - n) // 230))
         heads = re.findall(r"<h2[^>]*>(.*?)</h2>", body, flags=re.S)
+        room = 7 - len(heads)
+        if room < sections:
+            kind = ("%d NEW <h2> sections" % room if room > 0 else "NEW <h3> subsections only (no new <h2>)")
+            sections = max(room, 0) or sections
+        else:
+            kind = "%d NEW <h2> sections" % sections
         try:
             r = parse(ask(models=WRITER_MODELS, prompt=f"""The trading article about "{pick['primary_keyword']}" is {n} words, too short.
-Write {sections} NEW <h2> sections (each 230-300 words, with <h3> or a <ul>/<ol>/<table> where it fits) that add real value:
+Write {kind} (about {sections} blocks, each 230-300 words, with <h3> or a <ul>/<ol>/<table> where it fits) that add real value:
 worked examples with clearly hypothetical numbers, common mistakes, step-by-step process, practical checklist.
 Must not repeat these existing headings: {json.dumps(heads)}. Strictly trading-related, educational, no signals, no profit promises,
 no links. Return JSON: {{"extra_html": "..."}}"""), )
@@ -387,8 +405,15 @@ def rule_checks(art, body, pick, internal, n_cands=3):
         fails.append("meta_description is %d chars, must be 150-155" % len(art["meta_description"]))
     if kw not in " ".join(plain.split()[:100]).lower():
         fails.append("exact primary keyword '%s' missing from first 100 words" % kw)
-    if len(re.findall(r"<h2", body, re.I)) < 5:
-        fails.append("needs at least 5 H2 sections")
+    h2n = len(re.findall(r"<h2", body, re.I))
+    if not 5 <= h2n <= 7:
+        fails.append("has %d H2 sections, need 5 to 7" % h2n)
+    intro = re.split(r"<!--CHART-->|<h2", body, maxsplit=1, flags=re.I)[0]
+    if len(text_of(intro).split()) >= 80:
+        fails.append("intro is %d words, must be under 80" % len(text_of(intro).split()))
+    aff = len(re.findall(r"\[AFFILIATE:[^\]]+\]", body))
+    if not 1 <= aff <= 2:
+        fails.append("need 1 or 2 [AFFILIATE: product type] placeholders, found %d" % aff)
     faq = re.split(r"<h2[^>]*>\s*(?:FAQ|Frequently)", body, flags=re.I)
     if len(faq) < 2 or len(re.findall(r"<h3", faq[-1], re.I)) != 4:
         fails.append("FAQ must have exactly 4 H3 questions")
@@ -472,28 +497,65 @@ def generate(pick, cluster, existing, pillar_url, labels):
 
 
 # ---------- assembling the post ----------------------------------------------
-def tv_chart(symbol):
-    cfg = json.dumps({"autosize": True, "symbol": symbol, "interval": "D", "timezone": "Etc/UTC",
-                      "theme": "light", "style": "1", "locale": "en", "allow_symbol_change": False,
-                      "hide_side_toolbar": True, "hide_volume": True, "save_image": False, "details": False,
-                      "support_host": "https://www.tradingview.com"})
-    return ('<div class="tradingview-widget-container" style="height:560px;width:100%;margin:28px 0">'
-            '<div class="tradingview-widget-container__widget" style="height:calc(100% - 32px);width:100%"></div>'
-            '<div class="tradingview-widget-copyright"><a href="https://www.tradingview.com/" rel="noopener nofollow" target="_blank">'
-            '<span>Track all markets on TradingView</span></a></div>'
-            '<script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js" async>'
-            + cfg + '</script></div>')
+TV_CSS = ("<style>.tvw{position:relative;display:block;clear:both;width:100%;max-width:100%;box-sizing:border-box;"
+          "overflow:hidden;margin:24px 0;contain:layout paint}.tvw-chart{height:320px}.tvw-cal{height:380px}"
+          "@media(min-width:601px){.tvw-chart{height:420px}.tvw-cal{height:450px}}"
+          ".tvw .tradingview-widget-container{width:100%;height:100%}"
+          ".tvw .tradingview-widget-container__widget{width:100%;height:calc(100% - 24px)}"
+          ".tvw .tradingview-widget-copyright{height:24px;line-height:24px;font-size:12px;overflow:hidden;"
+          "white-space:nowrap;text-align:center}</style>")
+# Loads each widget script once, only when its box nears the viewport.
+TV_LOADER = ("<script>(function(){if(window.__tvLazy)return;window.__tvLazy=1;"
+             "function load(b){if(b.getAttribute('data-loaded'))return;b.setAttribute('data-loaded','1');"
+             "var c=b.querySelector('.tradingview-widget-container');var s=document.createElement('script');"
+             "s.async=true;s.src=b.getAttribute('data-src');s.text=b.getAttribute('data-config');c.appendChild(s);}"
+             "function init(){var bx=document.querySelectorAll('.tvw');"
+             "if(!('IntersectionObserver' in window)){for(var i=0;i<bx.length;i++)load(bx[i]);return;}"
+             "var o=new IntersectionObserver(function(en){en.forEach(function(e){if(e.isIntersecting){o.unobserve(e.target);load(e.target);}});},{rootMargin:'300px 0px'});"
+             "for(var j=0;j<bx.length;j++)o.observe(bx[j]);}"
+             "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();})();</script>")
 
 
-def tv_calendar():
-    cfg = json.dumps({"colorTheme": "light", "isTransparent": False, "width": "100%", "height": "500",
-                      "locale": "en", "importanceFilter": "-1,0,1", "currencyFilter": "USD,EUR,GBP,JPY"})
-    return ('<div class="tradingview-widget-container" style="height:500px;width:100%;margin:28px 0">'
-            '<div class="tradingview-widget-container__widget"></div>'
-            '<div class="tradingview-widget-copyright"><a href="https://www.tradingview.com/economic-calendar/" rel="noopener nofollow" target="_blank">'
-            '<span>Economic calendar by TradingView</span></a></div>'
-            '<script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-events.js" async>'
-            + cfg + '</script></div>')
+def tv_widget(kind, src, cfg, link, label, first):
+    uid = "tvw-%s-%s" % (kind, "".join(random.choices("abcdefghijklmnopqrstuvwxyz0123456789", k=6)))
+    return ((TV_CSS + TV_LOADER if first else "") +
+            '<div class="tvw tvw-%s" id="%s" data-src="%s" data-config="%s">'
+            '<div class="tradingview-widget-container"><div class="tradingview-widget-container__widget"></div>'
+            '<div class="tradingview-widget-copyright"><a href="%s" rel="noopener nofollow" target="_blank">'
+            '<span>%s</span></a></div></div></div>'
+            % (kind, uid, src, htmlmod.escape(json.dumps(cfg), True), link, label))
+
+
+def tv_chart(symbol, first=True):
+    return tv_widget("chart", "https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js",
+                     {"autosize": True, "width": "100%", "height": "100%", "symbol": symbol, "interval": "D",
+                      "timezone": "Etc/UTC", "theme": "light", "style": "1", "locale": "en",
+                      "allow_symbol_change": False, "hide_side_toolbar": True, "hide_volume": True,
+                      "save_image": False, "details": False, "support_host": "https://www.tradingview.com"},
+                     "https://www.tradingview.com/", "Track all markets on TradingView", first)
+
+
+def tv_calendar(first=False):
+    return tv_widget("cal", "https://s3.tradingview.com/external-embedding/embed-widget-events.js",
+                     {"colorTheme": "light", "isTransparent": False, "width": "100%", "height": "100%",
+                      "locale": "en", "importanceFilter": "-1,0,1", "currencyFilter": "USD,EUR,GBP,JPY"},
+                     "https://www.tradingview.com/economic-calendar/", "Economic calendar by TradingView", first)
+
+
+def newsletter_inline():
+    if "ACCOUNT_ID" in NEWSLETTER_ENDPOINT:
+        print("WARNING: NEWSLETTER_ENDPOINT not configured, inline signup block skipped.")
+        return ""
+    try:
+        t = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "newsletter-inline.html"), encoding="utf-8").read()
+    except OSError:
+        return ""
+    extra = "".join("d.append(%s,%s);" % (json.dumps(k), json.dumps(v)) for k, v in NEWSLETTER_EXTRA.items())
+    for k, v in {"UID": "".join(random.choices("abcdef0123456789", k=6)), "PRIVACY_URL": PRIVACY_URL,
+                 "EMAIL_FIELD": NEWSLETTER_EMAIL_FIELD, "SOURCE_FIELD": NEWSLETTER_SOURCE_FIELD,
+                 "ENDPOINT": NEWSLETTER_ENDPOINT, "EXTRA_FIELDS_JS": extra}.items():
+        t = t.replace("{{%s}}" % k, v)
+    return t
 
 
 def place(body, marker, block, anchor_re, after):
@@ -548,8 +610,8 @@ def build_post(best, pick, cluster):
     numbers = audit_numbers(body)
     symbol = art.get("symbol") if art.get("symbol") in SYMBOLS else "FX:EURUSD"
     updated = "<p><em>Last updated: %s</em></p>" % date.today().strftime("%B %Y")
-    body = place(body, "<!--CHART-->", updated + tv_chart(symbol), r"</p>", True)
-    body = place(body, "<!--CALENDAR-->", tv_calendar(), r"<h2[^>]*>\s*(FAQ|Frequently)", False)
+    body = place(body, "<!--CHART-->", updated + tv_chart(symbol, True), r"</p>", True)
+    body = place(body, "<!--CALENDAR-->", tv_calendar(False), r"<h2[^>]*>\s*(FAQ|Frequently)", False)
     m = re.search(r"<h2[^>]*>\s*Key takeaways.*?</ul>", body, re.S | re.I)
     body = body[:m.end()] + NOTE_LINE + body[m.end():] if m else NOTE_LINE + body
     img = header_image(art.get("image_query", "trading charts"), art.get("image_alt", art["title"]))
@@ -570,7 +632,15 @@ def build_post(best, pick, cluster):
     labels = labels[:4 if needs_review else 5]
     if needs_review:
         labels.append("needs-review")
-    return comment + img + body + author_block(), labels, needs_review
+    aff = re.findall(r"\[AFFILIATE:[^\]]+\]", body)
+    if aff:
+        comment = comment.replace("\n-->\n", "\nAFFILIATE PLACEHOLDERS TO REPLACE OR DELETE: %s\n-->\n" % clean(" | ".join(aff)))
+    tail = ""
+    if "not financial advice" not in body.lower():
+        tail += DISCLAIMER
+    if aff:
+        tail += AFFILIATE_DISCLOSURE
+    return comment + img + body + tail + author_block() + newsletter_inline(), labels, needs_review
 
 
 def main():
@@ -609,6 +679,12 @@ def main():
                            body={"title": title, "content": body, "labels": post_labels}).execute()
     used.append(pick["primary_keyword"])
     json.dump(used, open("used.json", "w"), indent=1)
+    new_file = not os.path.exists("runs.csv")
+    with open("runs.csv", "a", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        if new_file:
+            w.writerow(["date", "keyword", "title", "word_count"])
+        w.writerow([date.today().isoformat(), pick["primary_keyword"], title, len(text_of(best["body"]).split())])
     print("Draft saved:", title)
 
 

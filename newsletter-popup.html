@@ -1,0 +1,158 @@
+<!-- Newsletter popup. Paste this whole block into Blogger > Theme > Edit HTML, just before </body>. -->
+<script>
+(function () {
+  // ===== EDIT THESE =====================================================
+  var DELAY_SECONDS = 12;                       // allowed 10 to 15
+  var PRIVACY_URL   = '/p/privacy-policy.html'; // your privacy policy page
+  var ENDPOINT      = 'https://assets.mailerlite.com/jsonp/ACCOUNT_ID/forms/FORM_ID/subscribe'; // MailerLite embedded form action URL (swap for Brevo)
+  var EMAIL_FIELD   = 'fields[email]';          // Brevo: EMAIL
+  var SOURCE_FIELD  = 'fields[source_url]';     // custom field in your provider that stores the post URL
+  var EXTRA_FIELDS  = { 'ml-submit': '1', 'anticsrf': 'true' }; // MailerLite extras; use {} for Brevo
+  var DISMISS_DAYS  = 14;
+  var STORE_KEY     = 'nlp_state_v1';
+  // ======================================================================
+
+  if (/ACCOUNT_ID|FORM_ID/.test(ENDPOINT)) { if (window.console) console.warn('Newsletter popup: set ENDPOINT first'); return; }
+  var delay = Math.min(15, Math.max(10, DELAY_SECONDS)) * 1000;
+
+  // Single post pages only: /YYYY/MM/slug.html. Not home, search, labels, static pages, previews, iframes.
+  try { if (window.top !== window.self) return; } catch (e) { return; }
+  if (/(^|\.)blogger\.com$/.test(location.hostname)) return;
+  if (!/^\/\d{4}\/\d{2}\/[^\/]+\.html$/.test(location.pathname)) return;
+  if (/preview/i.test(location.pathname + location.search)) return;
+
+  function load() { try { return JSON.parse(localStorage.getItem(STORE_KEY)) || {}; } catch (e) { return {}; } }
+  function save(o) { try { localStorage.setItem(STORE_KEY, JSON.stringify(o)); } catch (e) {} }
+  var st = load();
+  if (st.subscribed) return;
+  if (st.shownAt && Date.now() - st.shownAt < DISMISS_DAYS * 864e5) return;
+
+  function start() {
+    setTimeout(function () {
+      if (document.hidden) {
+        document.addEventListener('visibilitychange', function once() {
+          if (!document.hidden) { document.removeEventListener('visibilitychange', once); show(); }
+        });
+      } else { show(); }
+    }, delay);
+  }
+  if (document.readyState === 'complete') start(); else window.addEventListener('load', start);
+
+  function show() {
+    if (document.getElementById('nlp-root')) return;
+    var mobile = window.matchMedia('(max-width:599px)').matches;
+    var prev = document.activeElement;
+    save({ shownAt: Date.now() });
+
+    var css = document.createElement('style');
+    css.textContent =
+      '#nlp-root{position:fixed;z-index:2147483000;font-family:inherit;color:#1b1b1b}' +
+      '#nlp-root *{box-sizing:border-box}' +
+      '#nlp-root.nlp-d{inset:0;display:flex;align-items:center;justify-content:center;padding:16px}' +
+      '#nlp-root .nlp-bd{position:absolute;inset:0;background:rgba(0,0,0,.55)}' +
+      '#nlp-root .nlp-box{position:relative;background:#fff;border-radius:10px;box-shadow:0 10px 40px rgba(0,0,0,.35);padding:28px 28px 22px;width:100%;max-width:440px;outline:0}' +
+      '#nlp-root.nlp-m{left:12px;right:12px;bottom:12px;transform:translateY(120%);transition:transform .3s ease}' +
+      '#nlp-root.nlp-m.nlp-in{transform:none}' +
+      '#nlp-root.nlp-m .nlp-box{padding:16px 16px 14px;max-width:none;box-shadow:0 4px 20px rgba(0,0,0,.35)}' +
+      '#nlp-root .nlp-x{position:absolute;top:6px;right:6px;width:44px;height:44px;border:0;border-radius:50%;background:#eee;color:#111;font-size:28px;line-height:1;cursor:pointer}' +
+      '#nlp-root .nlp-x:hover,#nlp-root .nlp-x:focus{background:#ddd}' +
+      '#nlp-root .nlp-h{margin:0 48px 6px 0;font-size:21px;font-weight:700;line-height:1.25}' +
+      '#nlp-root.nlp-m .nlp-h{font-size:17px}' +
+      '#nlp-root .nlp-p{margin:0 0 14px;font-size:15px;line-height:1.45}' +
+      '#nlp-root.nlp-m .nlp-p{font-size:14px;margin-bottom:10px}' +
+      '#nlp-root input[type=email]{width:100%;padding:12px;font-size:16px;border:1px solid #888;border-radius:6px;margin-bottom:10px}' +
+      '#nlp-root .nlp-b{width:100%;padding:12px;font-size:16px;font-weight:700;color:#fff;background:#1a56db;border:0;border-radius:6px;cursor:pointer}' +
+      '#nlp-root .nlp-b:disabled{opacity:.6;cursor:default}' +
+      '#nlp-root .nlp-hp{position:absolute;left:-9999px;width:1px;height:1px;opacity:0}' +
+      '#nlp-root .nlp-msg{margin:8px 0 0;font-size:14px}' +
+      '#nlp-root .nlp-c{margin:10px 0 0;font-size:12px;line-height:1.4;color:#555}' +
+      '#nlp-root .nlp-c a{color:#1a56db}' +
+      '@media (prefers-reduced-motion:reduce){#nlp-root.nlp-m{transition:none}}';
+
+    var root = document.createElement('div');
+    root.id = 'nlp-root';
+    root.className = mobile ? 'nlp-m' : 'nlp-d';
+    root.innerHTML =
+      (mobile ? '' : '<div class="nlp-bd"></div>') +
+      '<div class="nlp-box" role="dialog"' + (mobile ? '' : ' aria-modal="true"') + ' aria-labelledby="nlp-h" aria-describedby="nlp-p" tabindex="-1">' +
+      '<button type="button" class="nlp-x" aria-label="Close">&times;</button>' +
+      '<p class="nlp-h" id="nlp-h">Free weekly trading discipline checklist</p>' +
+      '<p class="nlp-p" id="nlp-p">One short email a week on risk management and routine. Educational only, no signals.</p>' +
+      '<form novalidate>' +
+      '<input type="email" name="email" required autocomplete="email" placeholder="you@example.com" aria-label="Email address">' +
+      '<input class="nlp-hp" type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">' +
+      '<input type="hidden" name="post_url">' +
+      '<button type="submit" class="nlp-b">Send me the checklist</button>' +
+      '<p class="nlp-msg" role="status" aria-live="polite"></p>' +
+      '<p class="nlp-c">By subscribing you agree to receive emails from this blog. Unsubscribe any time. See the <a href="' + PRIVACY_URL + '">Privacy Policy</a>.</p>' +
+      '</form></div>';
+
+    // Keep clear of an AdSense anchor ad pinned to the bottom (mobile card).
+    if (mobile) {
+      try {
+        var a = document.querySelector('ins.adsbygoogle[data-anchor-status="displayed"],ins.adsbygoogle[data-anchor-shown="true"]');
+        if (a) {
+          var r = a.getBoundingClientRect();
+          if (r.bottom >= window.innerHeight - 4 && r.height > 0) root.style.bottom = (r.height + 12) + 'px';
+        }
+      } catch (e) {}
+    }
+
+    document.head.appendChild(css);
+    document.body.appendChild(root);
+    var box = root.querySelector('.nlp-box'), form = root.querySelector('form'),
+        msg = root.querySelector('.nlp-msg'), btn = root.querySelector('.nlp-b'),
+        x = root.querySelector('.nlp-x');
+    form.post_url.value = location.origin + location.pathname;
+    if (mobile) requestAnimationFrame(function () { requestAnimationFrame(function () { root.classList.add('nlp-in'); }); });
+    box.focus({ preventScroll: true });
+
+    function close() {
+      document.removeEventListener('keydown', onKey, true);
+      root.remove(); css.remove();
+      try { if (prev && prev.focus) prev.focus({ preventScroll: true }); } catch (e) {}
+    }
+    function onKey(e) {
+      if (e.key === 'Escape') { e.preventDefault(); close(); return; }
+      if (e.key === 'Tab' && !mobile) {
+        var f = box.querySelectorAll('button:not([disabled]),input:not([tabindex="-1"]):not([type=hidden]),a[href]');
+        if (!f.length) return;
+        var first = f[0], last = f[f.length - 1];
+        if (!box.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+        else if (e.shiftKey && (document.activeElement === first || document.activeElement === box)) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      }
+    }
+    document.addEventListener('keydown', onKey, true);
+    x.addEventListener('click', close);
+    var bd = root.querySelector('.nlp-bd');
+    if (bd) bd.addEventListener('click', close);
+
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var em = form.email.value.trim();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(em)) {
+        msg.style.color = '#b00020'; msg.textContent = 'Please enter a valid email address.'; form.email.focus(); return;
+      }
+      if (form.website.value) { done(); return; } // honeypot: pretend success, send nothing
+      btn.disabled = true;
+      var d = new FormData();
+      d.append(EMAIL_FIELD, em);
+      d.append(SOURCE_FIELD, form.post_url.value);
+      for (var k in EXTRA_FIELDS) if (Object.prototype.hasOwnProperty.call(EXTRA_FIELDS, k)) d.append(k, EXTRA_FIELDS[k]);
+      fetch(ENDPOINT, { method: 'POST', mode: 'no-cors', body: d }).then(done).catch(function () {
+        btn.disabled = false; msg.style.color = '#b00020';
+        msg.textContent = 'Could not subscribe right now. Please try again.';
+      });
+    });
+    function done() {
+      save({ subscribed: true });
+      box.innerHTML = '<button type="button" class="nlp-x" aria-label="Close">&times;</button>' +
+        '<p class="nlp-h" id="nlp-h">Thanks, you are almost in</p>' +
+        '<p class="nlp-p" role="status" aria-live="polite">Check your inbox and confirm your subscription to get the checklist.</p>';
+      box.querySelector('.nlp-x').addEventListener('click', close);
+      box.focus({ preventScroll: true });
+    }
+  }
+})();
+</script>
