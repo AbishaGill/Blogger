@@ -13,22 +13,41 @@ Every day at 09:00 PKT, GitHub Actions saves ONE draft to Blogger. It never publ
 - **Similarity guard** (standard library cosine similarity on word counts): the finished draft is compared to the text of every live post.
   At 0.60 or above it is rejected and another topic is tried; after 3 rejections nothing is saved that day.
 
+## Article templates and voice
+Each post uses one template: comparison/best-of, how-to, explainer, weekly preview or pillar guide.
+- Comparison: a criteria table, pros, cons and "who should not choose it" per option, and a verdict. No prices or plan limits (the reader is told to check the official site); every feature claim is listed under CLAIMS TO VERIFY in the top comment.
+- How-to and explainer: a worked example labelled "Hypothetical example:".
+- Every post: intro (keyword once), a 2-3 sentence **Quick answer** paragraph (no "Key takeaways" heading), natural headings (exact keyword in at most 2), FAQ with 4 questions.
+- The writer never claims first-person testing or experience. Your own view goes in the single `[Add your own view here ...]` line; the top comment has 3 questions to answer.
+- A second pass as a strict senior editor rewrites weak paragraphs and cuts padding; it is kept only if every check still passes.
+- Exactly one risk disclaimer at the end (added by code). One affiliate disclosure near the top, only when `[AFFILIATE: ...]` placeholders exist; each placeholder sits on its own line.
+- Labels: the cluster name plus up to 3 topical labels. Tickers, symbols and exchange names are filtered out.
+
+## Widgets only when they help
+The model proposes a widget plan; code validates it.
+- **Chart**: only for posts about a specific market (a forex pair, gold, silver, oil, bitcoin, ethereum, S&P 500, Nasdaq, Dow) and for the Monday preview. The symbol must be in `symbols.json`.
+- **Calendar**: only for news, central banks, economic events, session timing and the Monday preview. It shows **high importance** events for the currencies in the post only (preview: USD, EUR, GBP, JPY). If no currency can be identified, the calendar is dropped.
+- Tools, platform, comparison, psychology and generic how-to posts get neither.
+- `symbols.json` is the verified list. Re-check it with `python verify_symbols.py` (needs `pip install playwright`); it renders each symbol in Chromium and keeps only those without "This symbol isn't available here". `TVC:DXY`, `SP:SPX`, `NASDAQ:NDX` and `TVC:DJI` fail and are excluded.
+- The top comment shows the plan under WIDGETS.
+
 ## Quality gate
-Code checks title length, meta length, keyword in first 100 words, 5-7 H2, intro under 80 words, 4 FAQ, 3-5 internal links (cluster pillar required, no vague anchors like "click here"), 1400-2200 words (1000-1800 for the weekly preview), 1-2 affiliate placeholders, banned phrases. "Best/top broker" wording is allowed only with the affiliate disclosure line, which code adds and flags in the top comment.
+Code checks title length and naturalness, meta length, keyword in the intro, headings, Quick answer, 5-7 H2, intro under 80 words, 4 FAQ, 3-5 internal links (cluster pillar required, no vague anchors like "click here"), 1400-2200 words (1000-1800 for the weekly preview), 1-2 affiliate placeholders on their own lines, banned phrases (including filler such as "delve", "landscape", "unlock", "ultimate guide"; "leverage" is only banned as a verb), first-person experience claims, and template rules (comparison table, verdict, no prices). "Best/top broker" wording is allowed only with the affiliate disclosure line, which code adds and flags in the top comment.
 Every link is checked (HTTP 200, external only from an authority allowlist). A second Gemini pass scores the draft; up to 2 rewrites.
 Below 80 or any failed check: the draft is still saved with the label `needs-review`.
+The run stops with a clear message if `AUTHOR_NAME` in `main.py` is still "Your Name".
 
 ## 10-minute daily routine
 1. Blogger > Posts > Drafts > open the draft. **Edit in HTML view only** (pencil icon, top-left of the toolbar). Compose view can strip the TradingView scripts.
-2. Read the first HTML comment: META, SLUG, SEO SCORE, failed checks and NUMBERS TO CHECK.
-3. Click Preview: check the chart and economic calendar load.
-3b. Replace each `[AFFILIATE: product type]` with your real affiliate link, or delete that sentence. Never publish a leftover placeholder.
-4. Replace the bold line `[Add your own view here ...]` with 2-3 lines of your own view or experience.
-5. Verify or delete every number in NUMBERS TO CHECK (prices, percentages, years, dates). Check the links.
+2. Read the first HTML comment: META, SLUG, WIDGETS, SEO SCORE, failed checks, NUMBERS TO CHECK, CLAIMS TO VERIFY and YOUR NOTE (3 questions).
+3. Click Preview: check the chart and economic calendar load (if the post has them).
+3b. Replace each `[AFFILIATE: product type]` line with your real affiliate link, or delete it. If none stay, delete the affiliate disclosure line near the top. Never publish a leftover placeholder.
+4. Replace the bold line `[Add your own view here ...]` with 2-3 lines answering the questions in the comment. Only write what is true.
+5. Verify or delete every number in NUMBERS TO CHECK, and check each item in CLAIMS TO VERIFY on the official site. Check the links.
 6. Post settings: paste META into Search description, SLUG into Permalink (custom). Delete the comment.
 7. If labelled `needs-review`, read it more carefully, then remove that label.
 8. Publish.
-Set AUTHOR_NAME and AUTHOR_BIO at the top of `main.py` once.
+Set AUTHOR_NAME (real name) and AUTHOR_BIO (one true sentence) at the top of `main.py` once.
 
 ## Options
 - Dry run: Actions > daily-drafts > Run workflow > tick `dry_run`. Prints the article, inserts nothing.
@@ -56,4 +75,5 @@ Emails go into a Google Sheet through a free Apps Script web app. Nothing is sen
 - `LINKS-TO-ADD.md`: for each new draft, older posts that should link to it. Add those links by hand; published posts are never edited automatically.
 - `REFRESH.md` (Mondays, only with `USE_GSC=true` and the Search Console scope): pages at positions 8-30 and pages with high impressions but low CTR, with suggested title and meta.
 - `revenue.csv`: empty template (date, url, clicks, impressions, adsense_earnings). Fill it in by hand each week.
+- `symbols.json`: verified TradingView symbols (see above).
 - Widgets: TradingView boxes have fixed heights and load only when scrolled near, so they cause no layout shift (measured CLS under 0.001).

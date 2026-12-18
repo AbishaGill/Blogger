@@ -1,0 +1,38 @@
+{
+ "checked": "2026-12-19",
+ "verified": [
+  "FX:EURUSD",
+  "FX:GBPUSD",
+  "FX:USDJPY",
+  "FX:AUDUSD",
+  "FX:USDCAD",
+  "FX:USDCHF",
+  "FX:NZDUSD",
+  "FX:EURGBP",
+  "FX:EURJPY",
+  "FX:GBPJPY",
+  "OANDA:XAUUSD",
+  "OANDA:XAGUSD",
+  "TVC:GOLD",
+  "TVC:USOIL",
+  "BITSTAMP:BTCUSD",
+  "BITSTAMP:ETHUSD",
+  "COINBASE:BTCUSD",
+  "OANDA:SPX500USD",
+  "OANDA:NAS100USD",
+  "OANDA:US30USD",
+  "FOREXCOM:SPXUSD",
+  "FOREXCOM:NSXUSD",
+  "FOREXCOM:DJI",
+  "CAPITALCOM:US500",
+  "AMEX:SPY",
+  "NASDAQ:QQQ"
+ ],
+ "failed": {
+  "SP:SPX": "symbol not available",
+  "NASDAQ:NDX": "symbol not available",
+  "TVC:DJI": "symbol not available",
+  "TVC:DXY": "symbol not available",
+  "FX:ZZZZZZ": "symbol not available"
+ }
+}

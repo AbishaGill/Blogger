@@ -14,11 +14,31 @@ AUTHOR_BIO = "Independent trader writing about risk management and market struct
 # -----------------------------------------------------------------------------
 
 MODELS = ["gemini-3.5-flash-lite", "gemini-3.5-flash"]
-SYMBOLS = ["FX:EURUSD", "FX:GBPUSD", "FX:USDJPY", "OANDA:XAUUSD",
-           "BITSTAMP:BTCUSD", "SP:SPX", "NASDAQ:NDX", "TVC:DXY"]
+
+
+def load_symbols():
+    """Only symbols that verify_symbols.py saw render without 'This symbol isn't available here' (see symbols.json)."""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "symbols.json"), encoding="utf-8") as f:
+            return json.load(f)["verified"]
+    except Exception:
+        return []
+
+
+SYMBOLS = load_symbols()
 ALLOW_DOMAINS = ["sec.gov", "cftc.gov", "investor.gov", "fca.org.uk", "nfa.futures.org",
                  "federalreserve.gov", "ecb.europa.eu", "bis.org", "tradingview.com"]
 BANNED = ["guaranteed", "risk free", "risk-free", "sure profit", "buy now", "sell now"]
+# Filler phrases that make posts read like generic AI text (compared in lower case, straight apostrophes).
+VOICE_BANNED = ["in today's fast-paced world", "it is important to note", "it's important to note", "delve", "landscape",
+                "comprehensive guide", "ultimate guide", "game-changer", "game changer", "unlock", "navigate the complexities",
+                "whether you are a beginner or a seasoned trader", "whether you're a beginner or a seasoned trader"]
+# 'leverage' is a real trading term, so only the filler verb use is banned.
+LEVERAGE_VERB = re.compile(r"\bto leverage\b|\b(?:can|will|should|could|may) leverage\b|\bleveraging\b|\bleverages\s+(?:the|your|its|a|an)\b")
+FIRST_PERSON = re.compile(r"\b(?:i|we)(?:'ve| have)?\s+(?:personally\s+)?(?:tested|tried|used|traded|reviewed|compared|spent|found|noticed|learned|seen)\b"
+                          r"|\bin my (?:own )?experience\b|\bmy (?:own )?(?:experience|testing|trades|account)\b|\bour (?:testing|tests|experience)\b"
+                          r"|\bhands-on\b|\bwhen i (?:first|started|began)\b", re.I)
+PRICE_FIG = re.compile(r"[$\u20ac\u00a3]\s?\d|\b\d[\d,.]*\s?(?:usd|dollars|euros|per month|/month|a month|/mo)\b", re.I)
 MODIFIERS = ["how to", "what is", "best", "vs", "for beginners", "small account", "strategy", "example"]
 WRITER_MODELS = ["gemini-3.5-flash", "gemini-3.5-flash-lite"]
 NEWSLETTER_ENDPOINT = "PASTE_APPS_SCRIPT_URL_HERE"  # Apps Script /exec URL, keep equal to newsletter-popup.html
@@ -368,6 +388,47 @@ def related_candidates(topic, existing, pillar_url, n=25):
     return out
 
 
+def choose_template(pick, cluster, pillar_url, used):
+    """comparison/best-of, how-to, explainer, weekly preview or pillar guide."""
+    ctype, kw = pick.get("content_type", "evergreen"), pick["primary_keyword"].lower()
+    if ctype == "timely":
+        return "weekly preview"
+    if overlap(kw, cluster["pillar_keyword"]) >= 0.5 or (ctype == "evergreen" and not pillar_url and cluster["pillar_keyword"] not in used):
+        return "pillar guide"
+    if ctype == "comparison" or re.search(r"\b(vs|versus|compared?|comparison|alternatives?|best)\b", kw):
+        return "comparison"
+    if re.search(r"\bhow (to|do|can|should)\b|\bsteps?\b|\bstrateg(y|ies)\b|\bsetup\b|\bplan\b", kw):
+        return "how-to"
+    return "explainer"
+
+
+TEMPLATES = {
+    "comparison": """TEMPLATE: comparison or best-of post. Compare 2 to 4 options (tools, platforms, order types, indicators or approaches). Sections:
+ - one H2 that opens with a <table>: rows are REAL decision criteria (for example charting depth, supported markets, order types, data and export options,
+   learning curve, community and support, how the cost is structured in general terms), columns are the options. Cells are short and factual.
+ - one H2 per option with three <h3> parts: Pros, Cons, Who should not choose it. Be honest, including real weaknesses.
+ - one H2 with a clear verdict: which type of trader should pick which option, and when to pick none of them.
+ - FAQ.
+ Use only well-documented, stable features. NEVER state a price, fee, plan limit, number of indicators or any figure for a product. Tell the reader to
+ check current pricing and limits on the official site. Do not rank brokers and never write 'best broker' or 'top broker'.
+ List every feature or pricing claim you made in the JSON key claims_to_verify (short strings, e.g. 'Platform X offers backtesting').""",
+    "how-to": """TEMPLATE: how-to post. Sections: why it matters in plain words; the steps as a numbered <ol> with 1-2 sentences per step; a worked example in its
+ own H2 whose first sentence says 'Hypothetical example:' (round, obviously made-up numbers and plain arithmetic, never real prices);
+ common mistakes; a short routine or checklist the reader can copy; FAQ.""",
+    "explainer": """TEMPLATE: explainer post. Sections: a plain definition; how it works step by step; where traders actually meet it; common misunderstandings;
+ limits and risks; a short hypothetical illustration labelled 'Hypothetical example:'; FAQ.""",
+    "pillar guide": """TEMPLATE: pillar guide for the cluster. Broad and well organised: one H2 per major sub-topic, each section useful on its own and written so it points
+ to a deeper supporting post where one exists (use the internal links list). Include one <table> or numbered process that summarises the whole topic.
+ End with a short 'where to start' H2 before the FAQ.""",
+    "weekly preview": """TEMPLATE: weekly market preview. Qualitative only: how to prepare for the week, which regular event types (central bank decisions, inflation, jobs data,
+ market sessions) tend to move markets and how to read the calendar widget. NO price targets, NO price levels, NO predictions, NO signals,
+ NO claimed specific events or dates; tell the reader to check the live calendar. Title like 'Weekly Forex Market Preview: Week of {week}'.
+ 0-2 affiliate placeholders are fine.""",
+}
+
+CALENDAR_CCY = ["USD", "EUR", "GBP", "JPY", "AUD", "CAD", "CHF", "NZD"]
+
+
 def write_article(pick, cluster, cands, labels, prior=None, feedback=None):
     revise = ""
     if prior:
@@ -377,38 +438,37 @@ Issues: {json.dumps(feedback)}
 Previous draft html: {prior['html']}
 """
     ctype = pick.get("content_type", "evergreen")
+    tpl = pick.get("template", "explainer")
     mn, mx = (pick.get("min_words", MIN_WORDS), TIMELY_MAX if ctype == "timely" else MAX_WORDS)
-    type_block = {
-        "evergreen": "POST TYPE: evergreen how-to / explainer. Answer the question, give steps, common mistakes and hypothetical examples.",
-        "comparison": ("POST TYPE: comparison / tool post. Compare 2-4 options (tools, platforms, order types or approaches) in a <table> using neutral "
-                       "criteria (features, cost structure in general terms, learning curve, who it suits), then say which kind of trader each fits. "
-                       "NEVER rank brokers or claim 'best broker' / 'top broker'. Do not invent prices, fees or ratings. "
-                       "Use the [AFFILIATE: ...] placeholders where a product recommendation fits."),
-        "timely": ("POST TYPE: weekly market preview for the week of %s. Qualitative only: how to prepare for the week, which regular event types "
-                   "(central bank decisions, inflation, jobs data, market sessions) tend to move markets and how to read the calendar widget. "
-                   "NO price targets, NO price levels, NO predictions, NO signals, NO claimed specific events or dates; tell the reader to check "
-                   "the live calendar. The title must read like 'Weekly Forex Market Preview: Week of %s'. 0-2 affiliate placeholders are fine."
-                   % (pick.get("week_label", ""), pick.get("week_label", ""))),
-    }[ctype]
-    return parse(ask(models=WRITER_MODELS, prompt=f"""Act as a senior SEO content writer (15 years experience) for an educational trading blog.
-{type_block}
-Write an article for primary keyword: "{pick['primary_keyword']}"
+    tpl_text = TEMPLATES[tpl].replace("{week}", pick.get("week_label", ""))
+    aff_rule = ("0 to 2" if ctype == "timely" else "1 or 2")
+    return parse(ask(models=WRITER_MODELS, prompt=f"""You are a senior finance writer with 12+ years of experience writing for retail investors, and an SEO professional.
+Write one educational blog article for primary keyword: "{pick['primary_keyword']}".
 Secondary keywords: {json.dumps(pick.get('secondary_keywords', []))}. Search intent: {pick.get('search_intent', '')}. Cluster: {cluster['name']}.
+{tpl_text}
 
-OUTPUT HTML BODY ONLY (no h1, html or body tags), plain formatting, in this order:
-1. Intro under 80 words (2-3 short sentences). The exact primary keyword must appear in it.
-2. Marker <!--CHART--> on its own line.
-3. <h2>Key takeaways</h2> followed by a normal <ul> with 3-5 <li>.
-4. First real <h2> (contains the primary or a secondary keyword), then IMMEDIATELY a direct answer paragraph of 40-55 words.
-5. Further sections: 5 to 7 <h2> in total (counting Key takeaways and FAQ), never more than 7, <h3> where useful. Paragraphs of 2-3 sentences, never a wall of text. Use secondary keywords and related
-   entities naturally in headings, no stuffing. Use a <table> or numbered <ol> steps where the search intent fits. Short paragraphs.
-6. Marker <!--CALENDAR--> on its own line right before the FAQ.
-7. <h2>FAQ</h2> with exactly 4 questions as <h3>, phrased the way people search, each with a short answer paragraph.
-8. Final <p> risk disclaimer (educational only, not financial advice, trading carries risk of loss).
-9. AFFILIATE placeholders: in the body (not intro, not FAQ) write exactly 1 or 2 placeholders in the form [AFFILIATE: product type]
-   (for example [AFFILIATE: charting platform], [AFFILIATE: trading journal software]) inside a sentence where a tool recommendation fits
-   naturally. Never invent a URL, brand claim or price for them.
-Length: aim for about {mn + 300} words ({mn} minimum, {mx} maximum); each H2 section needs 150-250 words of substance (explanations, examples, common mistakes), no padding, original angle, neutral human tone. Do not invent personal anecdotes.
+OUTPUT: an HTML body only (no h1, html or body tags), plain formatting, in this order:
+1. Intro: 2-3 short sentences, under 80 words, containing the exact primary keyword once.
+2. Immediately after it ONE paragraph that starts with <strong>Quick answer:</strong> and has 2-3 sentences that answer the search query directly
+   (for a comparison, say who should pick what). No heading before or after it, and NO 'Key takeaways' section anywhere.
+3. The body sections from the template. 5 to 7 <h2> in total including the FAQ, <h3> where useful. Paragraphs of 2-3 sentences.
+4. <h2>FAQ</h2> with exactly 4 questions as <h3>, phrased as people search, each with a short answer paragraph. Nothing after the FAQ.
+Do NOT write a risk disclaimer, a conclusion about disclaimers, an author line, chart or calendar markers, or any 'add your view' line: the system adds those.
+
+HEADINGS AND TITLE: natural, written for humans. The exact primary keyword appears in the title, in the intro and in at most TWO headings in total; other
+headings use plain wording or secondary keywords. No stuffed phrases (bad: 'Best Risk Management Strategy Trading Framework'). Title under 60 characters
+and something a person would click.
+
+VOICE: write like an experienced finance editor: specific nouns, varied sentence length, a clear point of view stated as editorial judgement
+('Most beginners are better served by...'), concrete explanations, no generic filler, no padding. Never use these phrases: in today's fast-paced world,
+it is important to note, delve, landscape, leverage (as a verb; the trading term 'leverage' is fine), comprehensive guide, ultimate guide,
+game-changer, unlock, navigate the complexities, whether you are a beginner or a seasoned trader. Never use the words: {BANNED}.
+NEVER claim first-person testing or experience (no 'I tested', 'I used', 'in my experience', 'we found'): the owner adds their own view separately.
+Do not state prices, fees or plan limits for any product. Only mention well-documented features. No invented anecdotes.
+Length: about {mn + 300} words ({mn} minimum, {mx} maximum); each H2 needs 150-250 words of substance.
+
+AFFILIATE PLACEHOLDERS: write {aff_rule} placeholders in the body (not in the intro, the Quick answer or the FAQ), each as its OWN short paragraph, a separate
+sentence, for example <p>Tool I would start with: [AFFILIATE: charting platform]</p>. Never put a placeholder inside another sentence, and never invent a URL, brand, price or claim.
 
 LINKS
 - Up to 5 internal links (aim for 3), natural sentences, descriptive anchor text, exact URLs only from this list. If an entry has pillar=true, link it.
@@ -418,11 +478,19 @@ LINKS
 - 1 to 2 external links to authority pages ONLY on these domains: {ALLOW_DOMAINS}. Only link URLs you are certain exist
   (a domain homepage is safest, e.g. https://www.investor.gov/). Otherwise skip.
 HARD RULES: never give buy/sell signals, never promise profit, never claim 'best broker' or 'top broker', never invent prices, statistics, dates or study names
-(generic numbers only if clearly labelled as hypothetical examples). Never use the words: {BANNED}.
+(generic numbers only if clearly labelled as hypothetical examples).
 {revise}
-Return JSON with keys: title (under 60 chars, primary keyword near the front), meta_description (150-155 characters exactly),
-slug (short, contains keyword, lowercase-hyphenated), labels (2-3 topical labels; reuse these existing labels where relevant: {json.dumps(labels)}),
-symbol (one of {SYMBOLS}), image_query (2-3 words), image_alt (natural alt text containing the topic), html."""))
+Return JSON with keys:
+title, meta_description (150-155 characters exactly), slug (short, lowercase-hyphenated), html,
+labels (2-3 topical labels such as 'Position Sizing'; reuse existing ones where relevant: {json.dumps(labels)}; NEVER a ticker, symbol or exchange name),
+widgets: {{"chart": one of {SYMBOLS} or null, "calendar": true or false, "calendar_currencies": subset of {CALENDAR_CCY}, "reason": one line}}.
+  Chart ONLY if the article is about a specific market or instrument (a forex pair, gold, bitcoin, an index) or is a market preview, else null.
+  Calendar ONLY for news trading, economic events, central banks or trading-session timing, else false. Tools, platforms, comparisons, psychology and
+  generic how-to posts get neither.
+owner_questions: exactly 3 specific questions for the blog owner about THIS article's topic (what did you personally use, what surprised you,
+  what mistake did you make), so a short personal note takes 2 minutes,
+claims_to_verify: list of every product feature or pricing claim in the article (empty list if none),
+image_query (2-3 words), image_alt (natural alt text)."""))
 
 
 _url_cache = {}
@@ -524,28 +592,63 @@ no links. Return JSON: {{"extra_html": "..."}}"""), )
         art["html"] = place(body, "<!--CALENDAR-->", extra + "<!--CALENDAR-->", r"<h2[^>]*>\s*(FAQ|Frequently)", False)
 
 
+def norm(s):
+    return s.replace("’", "'").replace("‘", "'")
+
+
+def paragraphs(body):
+    return [" ".join(text_of(p).split()) for p in re.findall(r"<p[^>]*>(.*?)</p>", body, flags=re.S | re.I)]
+
+
+def sentence_count(t):
+    return len([s for s in re.split(r"(?<=[.!?])\s+", t.strip()) if s])
+
+
 def rule_checks(art, body, pick, internal, n_cands=3, pillar_url=None):
     fails = []
     timely = pick.get("content_type") == "timely"
+    tpl = pick.get("template", "explainer")
     mn, mx = pick.get("min_words", MIN_WORDS), (TIMELY_MAX if timely else MAX_WORDS)
     kw = pick["primary_keyword"].lower()
     plain = " ".join(text_of(body).split())
     n = len(plain.split())
-    if len(art["title"]) > 60:
-        fails.append("title is %d chars, must be under 60" % len(art["title"]))
+    title = art["title"]
+    if len(title) > 60:
+        fails.append("title is %d chars, must be under 60" % len(title))
+    kwt = [w for w in re.findall(r"[a-z0-9]+", kw) if len(w) > 2]
+    if kwt and sum(1 for w in kwt if w in title.lower()) < 0.6 * len(kwt):
+        fails.append("title must contain the main words of the primary keyword")
+    tw = [w for w in re.findall(r"[a-z]+", title.lower()) if len(w) > 3 and w not in STOP]
+    if any(c >= 3 for c in Counter(tw).values()):
+        fails.append("title repeats a word 3 times, it looks stuffed")
     if not 150 <= len(art["meta_description"]) <= 155:
         fails.append("meta_description is %d chars, must be 150-155" % len(art["meta_description"]))
     if kw not in " ".join(plain.split()[:100]).lower():
         fails.append("exact primary keyword '%s' missing from first 100 words" % kw)
+    heads = re.findall(r"<h[23][^>]*>(.*?)</h[23]>", body, flags=re.S | re.I)
+    if sum(1 for h in heads if kw in text_of(h).lower()) > 2:
+        fails.append("exact primary keyword appears in more than 2 headings; use natural wording in the others")
+    if re.search(r"<h2[^>]*>\s*Key takeaways", body, re.I):
+        fails.append("remove the 'Key takeaways' heading; use a Quick answer paragraph instead")
     h2n = len(re.findall(r"<h2", body, re.I))
     if not 5 <= h2n <= 7:
         fails.append("has %d H2 sections, need 5 to 7" % h2n)
-    intro = re.split(r"<!--CHART-->|<h2", body, maxsplit=1, flags=re.I)[0]
-    if len(text_of(intro).split()) >= 80:
-        fails.append("intro is %d words, must be under 80" % len(text_of(intro).split()))
-    aff = len(re.findall(r"\[AFFILIATE:[^\]]+\]", body))
-    if not (0 if timely else 1) <= aff <= 2:
-        fails.append("need %s [AFFILIATE: product type] placeholders, found %d" % ("0 to 2" if timely else "1 or 2", aff))
+    paras = paragraphs(body)
+    if not paras or len(paras[0].split()) >= 80:
+        fails.append("intro is %d words, must be under 80" % (len(paras[0].split()) if paras else 0))
+    qa = [p for p in paras[:3] if p.lower().startswith("quick answer")]
+    if not qa:
+        fails.append("missing the 'Quick answer:' paragraph right after the intro")
+    elif not 2 <= sentence_count(re.sub(r"^quick answer:?\s*", "", qa[0], flags=re.I)) <= 3:
+        fails.append("Quick answer must be 2 to 3 sentences")
+    aff = re.findall(r"\[AFFILIATE:[^\]]+\]", body)
+    if not (0 if timely else 1) <= len(aff) <= 2:
+        fails.append("need %s [AFFILIATE: product type] placeholders, found %d" % ("0 to 2" if timely else "1 or 2", len(aff)))
+    for p in re.findall(r"<p[^>]*>(.*?)</p>", body, flags=re.S | re.I):
+        t = " ".join(text_of(p).split())
+        if "[AFFILIATE:" in t and not (len(t.split()) <= 12 and t.endswith("]")):
+            fails.append("each [AFFILIATE: ...] placeholder must be its own short paragraph (lead-in, then the placeholder), not inside a sentence")
+            break
     faq = re.split(r"<h2[^>]*>\s*(?:FAQ|Frequently)", body, flags=re.I)
     if len(faq) < 2 or len(re.findall(r"<h3", faq[-1], re.I)) != 4:
         fails.append("FAQ must have exactly 4 H3 questions")
@@ -561,20 +664,38 @@ def rule_checks(art, body, pick, internal, n_cands=3, pillar_url=None):
     for href, anchor in re.findall(r'<a\s[^>]*?href="([^"]+)"[^>]*>(.*?)</a>', body, flags=re.S):
         if href.split("#")[0] in internal and text_of(anchor).strip().lower().strip(".:") in VAGUE_ANCHORS:
             fails.append("vague internal anchor text: '%s'" % text_of(anchor).strip())
-    low = plain.lower()
-    hit = [b for b in BANNED if b in low]
+    low = norm(plain.lower())
+    hit = [b for b in BANNED + VOICE_BANNED if b in low]
+    if LEVERAGE_VERB.search(low):
+        hit.append("leverage (as a verb)")
     if hit:
         fails.append("banned phrases: " + ", ".join(hit))
+    if FIRST_PERSON.search(norm(plain)):
+        fails.append("first-person testing or experience claim (e.g. 'I tested', 'in my experience'); remove it")
+    if tpl == "comparison":
+        if "<table" not in body.lower():
+            fails.append("comparison needs a criteria <table>")
+        if not (re.search(r"\bpros\b", low) and re.search(r"\bcons\b", low) and re.search(r"should not (?:choose|pick|use)|who should skip|not for you", low)):
+            fails.append("comparison needs pros, cons and 'who should not choose' for each option")
+        if not any(re.search(r"verdict|which .{0,25}(pick|choose)|bottom line|should you (pick|choose)", text_of(h).lower()) for h in heads):
+            fails.append("comparison needs a clear verdict section")
+        if PRICE_FIG.search(plain):
+            fails.append("do not state prices or plan limits; tell the reader to check the official site")
+        if "official" not in low:
+            fails.append("tell the reader to verify current pricing and limits on the official site")
+    if tpl in ("how-to", "explainer") and "hypothetical" not in low:
+        fails.append("needs a worked example labelled 'Hypothetical example:'")
     return fails
 
 
 def editor(art, body, pick):
     try:
-        r = parse(ask(f"""You are a strict senior SEO editor. Score this trading blog draft 0-100 against this spec and give concrete fixes.
-Spec: title under 60 chars with primary keyword "{pick['primary_keyword']}" near the front; exact keyword in first 100 words;
-40-55 word direct answer under the first H2; 5+ H2; secondary keywords {json.dumps(pick.get('secondary_keywords', []))} used naturally in headings;
-table or steps where the intent fits; 4 FAQ as real searches; 3-5 internal links with descriptive anchors; no stuffing, no padding, no signals,
-no profit promises, no invented numbers; helpful, original, risk disclaimer present.
+        r = parse(ask(f"""You are a strict senior finance editor and SEO. Score this trading blog draft 0-100 against this spec and give concrete fixes.
+Spec: title under 60 chars, natural, with primary keyword "{pick['primary_keyword']}"; exact keyword in the intro; a 2-3 sentence Quick answer paragraph
+right after the intro (no 'Key takeaways'); 5+ H2 with natural headings (keyword in at most 2 headings), secondary keywords {json.dumps(pick.get('secondary_keywords', []))}
+used naturally; table or steps where the intent fits; 4 FAQ as real searches; 3-5 internal links with descriptive anchors; the voice of an experienced writer
+(specific nouns, varied sentences, a clear view, no filler, no padding); no signals, no profit promises, no invented numbers or prices, no first-person
+testing claims; helpful and original. Template: {pick.get('template')}.
 Title: {art['title']}
 Meta: {art['meta_description']}
 HTML: {body}
@@ -583,6 +704,27 @@ Return JSON: {{"score": int, "fixes": [short concrete fixes, max 8]}}"""))
     except Exception as e:
         print("Editor pass failed:", str(e)[:80])
         return 0, ["editor pass failed"]
+
+
+def polish(body, art, pick):
+    """Second pass as a strict senior editor: rewrite weak or generic paragraphs, cut padding, fix awkward headings."""
+    mn = pick.get("min_words", MIN_WORDS)
+    try:
+        r = parse(ask(models=WRITER_MODELS, prompt=f"""You are a strict senior finance editor with 15 years of experience. Improve this draft about
+"{pick['primary_keyword']}" by editing, not by starting over:
+- rewrite weak, vague or generic paragraphs with specific nouns and a clear point of view; vary sentence length;
+- cut padding, repeated points and filler; fix awkward or stuffed headings (exact keyword in at most 2 headings);
+- KEEP exactly: every <a> link and its URL, every [AFFILIATE: ...] placeholder as its own short paragraph, the intro (under 80 words), the
+  'Quick answer:' paragraph (2-3 sentences), the FAQ with exactly 4 <h3>, the number of H2 (5-7), tables, and the 'Hypothetical example' label if present;
+- do NOT add facts, numbers, prices, dates, product claims, first-person experience, a disclaimer, or any of these phrases: {BANNED + VOICE_BANNED};
+- stay at or above {mn} words (do not shorten by more than 8%).
+Title: {art['title']}
+HTML: {body}
+Return JSON: {{"html": "..."}}"""))
+        return r["html"] if isinstance(r.get("html"), str) and len(r["html"]) > 500 else body
+    except Exception as e:
+        print("Polish pass failed:", str(e)[:80])
+        return body
 
 
 def audit_numbers(body):
@@ -594,6 +736,26 @@ def audit_numbers(body):
     for p in pats:
         found += re.findall(p, t)
     return list(dict.fromkeys(f.strip() for f in found))[:30]
+
+
+DISCLAIMER_P = re.compile(r"disclaimer|not (?:be )?(?:construed as )?(?:financial|investment|trading|legal) advice|"
+                          r"for educational (?:purposes|use)|educational (?:purposes )?only", re.I)
+
+
+def clean_body(body):
+    """Drop chart/calendar markers and any disclaimer paragraph the model wrote (the system adds exactly one)."""
+    body = re.sub(r"<!--\s*(?:CHART|CALENDAR)\s*-->", "", body)
+
+    def drop(m):
+        t = " ".join(text_of(m.group(0)).split())
+        return "" if len(t.split()) < 70 and DISCLAIMER_P.search(t) else m.group(0)
+    return re.sub(r"<p[^>]*>.*?</p>", drop, body, flags=re.S | re.I)
+
+
+def finish(html, cands, internal):
+    body, removed = vet_links(html, internal)
+    body = ensure_internal_links(body, cands, internal)
+    return clean_body(body), removed
 
 
 def generate(pick, cluster, existing, pillar_url, labels):
@@ -610,11 +772,18 @@ def generate(pick, cluster, existing, pillar_url, labels):
         art["meta_description"] = fit_meta(art["meta_description"])
         repair_meta(art, pick)
         expand(art, pick)
-        body, removed = vet_links(art["html"], internal)
-        body = ensure_internal_links(body, cands, internal)
+        body, removed = finish(art["html"], cands, internal)
         if removed:
             print("Removed bad links:", removed)
         fails = rule_checks(art, body, pick, internal, len(cands), pillar_url)
+        if not fails:                                   # senior-editor rewrite pass, kept only if every check still passes
+            pol = polish(body, art, pick)
+            if pol != body:
+                pbody, _ = finish(pol, cands, internal)
+                pfails = rule_checks(art, pbody, pick, internal, len(cands), pillar_url)
+                print("Polish pass:", "applied" if not pfails else "rejected (%s)" % "; ".join(pfails)[:160])
+                if not pfails:
+                    body = pbody
         score, fixes = editor(art, body, pick)
         print("Attempt %d: SEO score %d, failed checks: %s" % (attempt + 1, score, fails or "none"))
         cand = {"art": art, "body": body, "fails": fails, "score": score}
@@ -672,10 +841,11 @@ def tv_chart(symbol, first=True):
                      "https://www.tradingview.com/", "Track all markets on TradingView", first)
 
 
-def tv_calendar(first=False):
+def tv_calendar(currencies, first=False):
+    """High-importance events only, and only for the currencies the post is about."""
     return tv_widget("cal", "https://s3.tradingview.com/external-embedding/embed-widget-events.js",
                      {"colorTheme": "light", "isTransparent": False, "width": "100%", "height": "100%",
-                      "locale": "en", "importanceFilter": "-1,0,1", "currencyFilter": "USD,EUR,GBP,JPY"},
+                      "locale": "en", "importanceFilter": "1", "currencyFilter": ",".join(currencies)},
                      "https://www.tradingview.com/economic-calendar/", "Economic calendar by TradingView", first)
 
 
@@ -735,50 +905,117 @@ def header_image(query, alt):
 
 NOTE_LINE = "<p><b>[Add your own view here, 2 to 3 lines, then delete this line]</b></p>"
 
+# Widgets only when they help. The model proposes a plan; code validates it against the verified symbol list and the post topic.
+INSTRUMENTS = [
+    (r"\beur\s*/?\s*usd\b|\beuro dollar\b", "FX:EURUSD"), (r"\bgbp\s*/?\s*usd\b|\bpound dollar\b", "FX:GBPUSD"),
+    (r"\busd\s*/?\s*jpy\b|\bdollar yen\b", "FX:USDJPY"), (r"\baud\s*/?\s*usd\b|\baussie dollar\b", "FX:AUDUSD"),
+    (r"\busd\s*/?\s*cad\b", "FX:USDCAD"), (r"\busd\s*/?\s*chf\b", "FX:USDCHF"), (r"\bnzd\s*/?\s*usd\b", "FX:NZDUSD"),
+    (r"\beur\s*/?\s*gbp\b", "FX:EURGBP"), (r"\beur\s*/?\s*jpy\b", "FX:EURJPY"), (r"\bgbp\s*/?\s*jpy\b", "FX:GBPJPY"),
+    (r"\bgold\b|\bxau\b", "OANDA:XAUUSD"), (r"\bsilver\b|\bxag\b", "OANDA:XAGUSD"), (r"\b(?:crude )?oil\b|\bwti\b", "TVC:USOIL"),
+    (r"\bbitcoin\b|\bbtc\b", "BITSTAMP:BTCUSD"), (r"\bethereum\b|\beth\b", "BITSTAMP:ETHUSD"),
+    (r"\bs&p ?500\b|\bspx\b", "OANDA:SPX500USD"), (r"\bnasdaq\b", "OANDA:NAS100USD"), (r"\bdow jones\b|\bus30\b|\bdji\b", "OANDA:US30USD"),
+]
+NEWS_RE = re.compile(r"\b(news|economic (?:calendar|events?|data|releases?)|central banks?|fomc|fed|ecb|boe|boj|rba|interest rates?|rate decisions?|"
+                     r"cpi|inflation|nfp|non-?farm|payrolls?|gdp|trading sessions?|session times?|market hours|london session|new york session|tokyo session)\b", re.I)
+CCY_HINTS = {"USD": r"\b(usd|dollar|fed|fomc|nfp|non-?farm|payrolls?)\b", "EUR": r"\b(eur|euro|ecb)\b", "GBP": r"\b(gbp|pound|sterling|boe|bank of england)\b",
+             "JPY": r"\b(jpy|yen|boj|bank of japan)\b", "AUD": r"\b(aud|aussie|rba)\b", "CAD": r"\b(cad|loonie|boc)\b",
+             "CHF": r"\b(chf|franc|snb)\b", "NZD": r"\b(nzd|kiwi|rbnz)\b"}
+PREVIEW_CCY = ["USD", "EUR", "GBP", "JPY"]
+
+
+def plan_widgets(art, pick):
+    """Returns (chart symbol or None, calendar currencies or None, reason). The calendar shows high-importance events only."""
+    w = art.get("widgets") if isinstance(art.get("widgets"), dict) else {}
+    text = (art["title"] + " " + pick["primary_keyword"]).lower()
+    ask_sym = w.get("chart") if isinstance(w.get("chart"), str) else None
+    if pick.get("content_type") == "timely":                     # Monday weekly preview: chart + calendar
+        sym = ask_sym if ask_sym in SYMBOLS and ask_sym.startswith("FX:") else ("FX:EURUSD" if "FX:EURUSD" in SYMBOLS else None)
+        return sym, PREVIEW_CCY, "weekly preview: chart and high-importance calendar"
+    if pick.get("template") == "comparison":
+        return None, None, "tools and comparison posts get no chart and no calendar"
+    sym = None
+    found = [s for rx, s in INSTRUMENTS if re.search(rx, text) and s in SYMBOLS]
+    if ask_sym and found:                                       # model must ask AND the post must be about a specific instrument
+        sym = ask_sym if ask_sym in found else found[0]
+    cal = None
+    if w.get("calendar") is True and NEWS_RE.search(text):
+        cc = w.get("calendar_currencies") if isinstance(w.get("calendar_currencies"), list) else []
+        cc = [c for c in cc if c in CALENDAR_CCY] or [c for c, rx in CCY_HINTS.items() if re.search(rx, text)]
+        cal = cc or None                                        # no identifiable currency: drop the calendar
+    reason = str(w.get("reason", ""))[:120] or ("chart for %s" % sym if sym else "no widget needed")
+    return sym, cal, reason
+
+
+EXCHANGE_NAMES = {"fx", "oanda", "bitstamp", "coinbase", "nasdaq", "nyse", "tvc", "forexcom", "capitalcom", "amex", "binance", "kraken",
+                  "cboe", "sp", "spx", "ndx", "dji", "dxy", "spy", "qqq", "us500", "us30", "nas100"}
+SYMBOL_CODES = set(CALENDAR_CCY) | {"XAU", "XAG", "BTC", "ETH", "USDT", "CNY", "SEK", "NOK", "MXN", "ZAR", "TRY", "SGD", "HKD"}
+
+
+def bad_label(label):
+    s = label.strip()
+    u = re.sub(r"[^A-Za-z]", "", s).upper()
+    return (":" in s or s.lower() in EXCHANGE_NAMES or u in SYMBOL_CODES
+            or (len(u) == 6 and u[:3] in SYMBOL_CODES and u[3:] in SYMBOL_CODES) or not s)
+
+
+def clean_labels(cluster_name, model_labels, needs_review):
+    """Cluster name plus up to 3 topical labels. Never symbols, tickers or exchange names."""
+    out = [cluster_name]
+    for l in model_labels or []:
+        l = " ".join(str(l).split())
+        if l and not bad_label(l) and l.lower() not in [x.lower() for x in out] and len(out) < 4:
+            out.append(l)
+    return out + (["needs-review"] if needs_review else [])
+
 
 def author_block():
     return "<hr/><p><b>%s</b></p><p>%s</p>" % (htmlmod.escape(AUTHOR_NAME), htmlmod.escape(AUTHOR_BIO))
 
 
 def build_post(best, pick, cluster):
-    art, body, fails, score = best["art"], best["body"], best["fails"], best["score"]
+    art, body, fails, score = best["art"], clean_body(best["body"]), best["fails"], best["score"]
+    body = re.sub(r"<p[^>]*>\s*(?:<[^>]+>\s*)*\[Add your own view[^\]]*\].*?</p>", "", body, flags=re.S | re.I)   # exactly one owner line, ours
     numbers = audit_numbers(body)
-    symbol = art.get("symbol") if art.get("symbol") in SYMBOLS else "FX:EURUSD"
-    updated = "<p><em>Last updated: %s</em></p>" % date.today().strftime("%B %Y")
-    body = place(body, "<!--CHART-->", updated + tv_chart(symbol, True), r"</p>", True)
-    body = place(body, "<!--CALENDAR-->", tv_calendar(False), r"<h2[^>]*>\s*(FAQ|Frequently)", False)
-    m = re.search(r"<h2[^>]*>\s*Key takeaways.*?</ul>", body, re.S | re.I)
-    body = body[:m.end()] + NOTE_LINE + body[m.end():] if m else NOTE_LINE + body
+    sym, cal, why = plan_widgets(art, pick)
+    aff = re.findall(r"\[AFFILIATE:[^\]]+\]", body)
+    broker_claim = bool(BROKER_CLAIM.search(art["title"] + " " + text_of(body)))
+
+    # Top group, right after the Quick answer: affiliate disclosure (only if placeholders), owner line, chart.
+    group = (AFFILIATE_DISCLOSURE if (aff or broker_claim) else "") + NOTE_LINE + (tv_chart(sym, True) if sym else "")
+    m = re.search(r"<p[^>]*>\s*(?:<[^>]+>\s*)*Quick answer.*?</p>", body, re.S | re.I)
+    if m:
+        body = body[:m.end()] + group + body[m.end():]
+    else:
+        m = re.search(r"</p>", body)
+        body = (body[:m.end()] + group + body[m.end():]) if m else group + body
+    if cal:
+        body = place(body, "<!--CALENDAR-->", tv_calendar(cal, first=not sym), r"<h2[^>]*>\s*(FAQ|Frequently)", False)
+    body = "<p><em>Last updated: %s</em></p>" % date.today().strftime("%B %Y") + body
     img = header_image(art.get("image_query", "trading charts"), art.get("image_alt", art["title"]))
 
     clean = lambda s: " ".join(str(s).split()).replace("--", "-")
     slug = re.sub(r"[^a-z0-9-]+", "-", art.get("slug", "").lower()).strip("-")
     needs_review = bool(fails) or score < PASS_SCORE
-    comment = ("<!--\nMETA: %s\nSLUG: %s\nPRIMARY KEYWORD: %s\nSECONDARY KEYWORDS: %s\nSEO SCORE: %d%s\nNUMBERS TO CHECK: %s\n-->\n"
-               % (clean(art["meta_description"]), slug, clean(pick["primary_keyword"]),
-                  clean(", ".join(pick.get("secondary_keywords", []))), score,
-                  (" (failed checks: %s)" % clean("; ".join(fails))) if fails else "",
-                  clean(" | ".join(numbers)) or "none found"))
-
-    labels = [cluster["name"]]
-    for l in art.get("labels", []):
-        if l.lower() not in [x.lower() for x in labels]:
-            labels.append(l)
-    labels = labels[:4 if needs_review else 5]
-    if needs_review:
-        labels.append("needs-review")
-    aff = re.findall(r"\[AFFILIATE:[^\]]+\]", body)
+    qs = [clean(q) for q in (art.get("owner_questions") or []) if str(q).strip()][:3]
+    while len(qs) < 3:
+        qs.append(["What did you personally use for this, and for how long?", "What surprised you most when you first tried it?",
+                   "What mistake did you make with this, and what did it cost you?"][len(qs)])
+    claims = [clean(c) for c in (art.get("claims_to_verify") or []) if str(c).strip()]
+    lines = ["META: " + clean(art["meta_description"]), "SLUG: " + slug, "PRIMARY KEYWORD: " + clean(pick["primary_keyword"]),
+             "SECONDARY KEYWORDS: " + clean(", ".join(pick.get("secondary_keywords", []))), "TEMPLATE: %s" % pick.get("template"),
+             "WIDGETS: chart=%s calendar=%s (%s)" % (sym or "none", ("high-importance " + "/".join(cal)) if cal else "none", clean(why)),
+             "SEO SCORE: %d%s" % (score, (" (failed checks: %s)" % clean("; ".join(fails))) if fails else ""),
+             "NUMBERS TO CHECK: " + (clean(" | ".join(numbers)) or "none found"),
+             "CLAIMS TO VERIFY: " + (clean(" | ".join(claims)) or "none listed"),
+             "YOUR NOTE (answer in 2-3 lines, replace the line in the post): 1) %s 2) %s 3) %s" % tuple(qs)]
     if aff:
-        comment = comment.replace("\n-->\n", "\nAFFILIATE PLACEHOLDERS TO REPLACE OR DELETE: %s\n-->\n" % clean(" | ".join(aff)))
-    tail = ""
-    if "not financial advice" not in body.lower():
-        tail += DISCLAIMER
-    broker_claim = bool(BROKER_CLAIM.search(art["title"] + " " + text_of(body)))
-    if aff or broker_claim:
-        tail += AFFILIATE_DISCLOSURE
+        lines.append("AFFILIATE PLACEHOLDERS TO REPLACE OR DELETE (delete the disclosure line if none stay): " + clean(" | ".join(aff)))
     if broker_claim:
-        comment = comment.replace("\n-->\n", "\nBROKER CLAIM FOUND (best/top broker wording): disclosure line added, rewrite the claim or verify it\n-->\n")
-    return comment + img + body + tail + author_block() + newsletter_inline(), labels, needs_review
+        lines.append("BROKER CLAIM FOUND (best/top broker wording): disclosure line added, rewrite the claim or verify it")
+    comment = "<!--\n" + "\n".join(lines) + "\n-->\n"
+
+    labels = clean_labels(cluster["name"], art.get("labels", []), needs_review)
+    return comment + img + body + DISCLAIMER + author_block() + newsletter_inline(), labels, needs_review
 
 
 RUNS_HEADER = ["date", "content_type", "cluster", "primary_keyword", "title", "word_count", "seo_score",
@@ -802,7 +1039,14 @@ def write_links_to_add(title, slug, pick, existing, pillar_url):
             f.write("- no closely related older posts found\n")
 
 
+def check_author():
+    if AUTHOR_NAME.strip().lower() in ("", "your name") or "your name" in AUTHOR_NAME.lower():
+        raise SystemExit("STOP: AUTHOR_NAME in main.py is still the placeholder 'Your Name'. Set AUTHOR_NAME to your real name "
+                         "and AUTHOR_BIO to one true sentence about you (no invented credentials), then run again.")
+
+
 def main():
+    check_author()
     used = json.load(open("used.json")) if os.path.exists("used.json") else []
     creds = Credentials(None, refresh_token=os.environ["BLOGGER_REFRESH_TOKEN"],
                         client_id=os.environ["GOOGLE_CLIENT_ID"], client_secret=os.environ["GOOGLE_CLIENT_SECRET"],
@@ -818,14 +1062,15 @@ def main():
     for p in existing:
         for l in p["labels"]:
             freq[l] = freq.get(l, 0) + 1
-    labels = sorted(freq, key=lambda l: -freq[l])[:60]
+    labels = [l for l in sorted(freq, key=lambda l: -freq[l]) if not bad_label(l)][:60]
 
     ctype, rejected, best = choose_type(), [], None
     for _ in range(3):
         pick, cluster, pillar_url = pick_topic(existing, used, creds, blog_url, ctype, rejected)
         ctype = pick["content_type"]
-        print("TOPIC: %s | type %s | cluster %s | intent: %s | difficulty %s\nTOPIC SCORE: %s %s\nWHY: %s" % (
-            pick["primary_keyword"], ctype, cluster["name"], pick.get("search_intent"), pick.get("difficulty"),
+        pick["template"] = choose_template(pick, cluster, pillar_url, used)
+        print("TOPIC: %s | type %s | template %s | cluster %s | intent: %s | difficulty %s\nTOPIC SCORE: %s %s\nWHY: %s" % (
+            pick["primary_keyword"], ctype, pick["template"], cluster["name"], pick.get("search_intent"), pick.get("difficulty"),
             pick.get("topic_score"), json.dumps(pick.get("breakdown", {})), pick.get("why_winnable")))
         best = generate(pick, cluster, existing, pillar_url, labels)
         sim, sim_title = max_similarity(text_of(best["body"]), existing)
