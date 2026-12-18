@@ -1,4 +1,5 @@
-﻿import os, re, csv, json, time, random, html as htmlmod
+import os, re, csv, json, math, time, random, html as htmlmod
+from collections import Counter
 from datetime import date, timedelta
 from urllib.parse import urlparse
 import requests
@@ -20,16 +21,25 @@ ALLOW_DOMAINS = ["sec.gov", "cftc.gov", "investor.gov", "fca.org.uk", "nfa.futur
 BANNED = ["guaranteed", "risk free", "risk-free", "sure profit", "buy now", "sell now"]
 MODIFIERS = ["how to", "what is", "best", "vs", "for beginners", "small account", "strategy", "example"]
 WRITER_MODELS = ["gemini-3.5-flash", "gemini-3.5-flash-lite"]
-NEWSLETTER_ENDPOINT = "https://assets.mailerlite.com/jsonp/ACCOUNT_ID/forms/FORM_ID/subscribe"  # keep in sync with newsletter-popup.html
-NEWSLETTER_EMAIL_FIELD = "fields[email]"       # Brevo: EMAIL
-NEWSLETTER_SOURCE_FIELD = "fields[source_url]"
-NEWSLETTER_EXTRA = {"ml-submit": "1", "anticsrf": "true"}  # Brevo: {}
+NEWSLETTER_ENDPOINT = "PASTE_APPS_SCRIPT_URL_HERE"  # Apps Script /exec URL, keep equal to newsletter-popup.html
+CHECKLIST_URL = "/p/trading-checklist.html"
 PRIVACY_URL = "/p/privacy-policy.html"
 DISCLAIMER = ("<p><em>Disclaimer: this content is educational and is not financial advice. "
               "Trading involves risk of loss.</em></p>")
 AFFILIATE_DISCLOSURE = ("<p><em>Affiliate disclosure: some links on this page may be affiliate links. "
                         "I may earn a commission at no extra cost to you.</em></p>")
 MIN_WORDS, MAX_WORDS, PASS_SCORE = 1400, 2200, 80
+TIMELY_MIN, TIMELY_MAX = 1000, 1800
+# Topic score = weighted sum of 0-10 sub-scores (weights add up to 100).
+W_WINNABILITY, W_INTENT, W_MONETIZATION, W_CLUSTER_GAP, W_FRESHNESS = 30, 20, 25, 15, 10
+GSC_BONUS = 5
+# Weekly content mix. "timely" is only produced on Mondays (weekly market preview).
+MIX = {"evergreen": 0.6, "comparison": 0.2, "timely": 0.2}
+SIM_LIMIT = 0.6   # reject a draft whose cosine similarity to any existing post reaches this
+BROKER_CLAIM = re.compile(r"\b(best|top)\s+(?:[a-z-]+\s+){0,2}brokers?\b", re.I)
+VAGUE_ANCHORS = {"here", "click here", "read more", "this post", "this article", "this link", "link", "more"}
+STOP = set("the and for with that this from your you can will not are was has have but their what when which how into than "
+           "more also its they them then these those our out any all one two use used using may often such each other".split())
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36"}
 
 DRY_RUN = os.environ.get("DRY_RUN", "").strip().lower() in ("1", "true", "yes")
@@ -88,13 +98,36 @@ def text_of(h):
 def get_existing(blogger, blog_id):
     posts, token = [], None
     while True:
-        r = blogger.posts().list(blogId=blog_id, status="LIVE", maxResults=500, fetchBodies=False,
-                                 pageToken=token, fields="nextPageToken,items(title,url,labels)").execute()
-        posts += [{"title": p["title"], "url": p["url"], "labels": p.get("labels", [])}
+        r = blogger.posts().list(blogId=blog_id, status="LIVE", maxResults=500, fetchBodies=True,
+                                 pageToken=token, fields="nextPageToken,items(title,url,labels,content)").execute()
+        posts += [{"title": p["title"], "url": p["url"], "labels": p.get("labels", []),
+                   "text": " ".join(text_of(p.get("content", "")).split())[:12000]}
                   for p in r.get("items", [])]
         token = r.get("nextPageToken")
         if not token:
             return posts
+
+
+# ---------- similarity guard (standard library only) -------------------------
+def tf(text):
+    return Counter(w for w in re.findall(r"[a-z]{3,}", text.lower()) if w not in STOP)
+
+
+def cosine(a, b):
+    num = sum(v * b[k] for k, v in a.items() if k in b)
+    den = math.sqrt(sum(v * v for v in a.values())) * math.sqrt(sum(v * v for v in b.values()))
+    return num / den if den else 0.0
+
+
+def max_similarity(text, existing):
+    v = tf(text)
+    best = (0.0, "")
+    for p in existing:
+        if p.get("text"):
+            c = cosine(v, tf(p["text"]))
+            if c > best[0]:
+                best = (c, p["title"])
+    return best
 
 
 # ---------- topic engine -----------------------------------------------------
@@ -113,7 +146,7 @@ def pick_cluster(clusters, existing, used):
         print("Cluster %-18s %3d / %d" % (c["name"], n, c["target"]))
         if best is None or ratio < best[0]:
             best = (ratio, c)
-    return best[1]
+    return best[1], best[0]
 
 
 def autocomplete(cluster):
@@ -134,17 +167,48 @@ def autocomplete(cluster):
     return out[:60]
 
 
+def write_refresh(band, lowctr):
+    """REFRESH.md: pages at positions 8-30 and pages with high impressions but low CTR, with suggested new title and meta."""
+    rows = {}
+    for p in band + lowctr:
+        rows[p["url"]] = p
+    rows = sorted(rows.values(), key=lambda p: -p["imp"])[:12]
+    sug = {}
+    if rows:
+        try:
+            out = parse(ask("""You are a senior SEO. For each page suggest a better title (under 60 chars, main keyword first, specific benefit,
+no clickbait, no invented numbers) and meta description (150-155 chars). Educational trading blog, no profit promises.
+Pages: %s
+Return JSON list: [{"url": "...", "new_title": "...", "new_meta": "..."}]""" % json.dumps(
+                [{"url": p["url"], "title": p["title"], "position": round(p["pos"], 1), "ctr_percent": round(p["ctr"] * 100, 2)} for p in rows])))
+            sug = {x["url"]: x for x in out}
+        except Exception:
+            pass
+
+    def lines(items, why):
+        o = []
+        for p in items:
+            x = sug.get(p["url"], {})
+            o.append("- [%s](%s): position %.1f, %d impressions, CTR %.2f%%\n  - Suggested title: %s\n  - Suggested meta: %s\n"
+                     % (p["title"], p["url"], p["pos"], p["imp"], p["ctr"] * 100, x.get("new_title", "(none)"), x.get("new_meta", "(none)")))
+        return "".join(o) or "- none this week\n"
+    with open("REFRESH.md", "w", encoding="utf-8") as f:
+        f.write("# Posts to refresh\n\nGenerated %s. Edit titles and meta by hand in Blogger (HTML view), then update the post.\n\n" % date.today())
+        f.write("## Positions 8 to 30 (a small push can reach page 1)\n\n" + lines(sorted(band, key=lambda p: p["pos"])[:12], "band"))
+        f.write("\n## High impressions, low CTR (rewrite title and meta)\n\n" + lines(sorted(lowctr, key=lambda p: -p["imp"])[:12], "ctr"))
+
+
 def gsc_data(creds, blog_url, existing, used):
     """Optional Search Console data. Skips silently if the token lacks the scope."""
     if not USE_GSC:
-        return [], []
+        return []
     try:
         sc = build("searchconsole", "v1", credentials=creds)
         host = urlparse(blog_url).netloc
         site = next((s["siteUrl"] for s in sc.sites().list().execute().get("siteEntry", [])
                      if host in s["siteUrl"]), None)
         if not site:
-            return [], []
+            return []
         end = date.today() - timedelta(days=3)
         body = {"startDate": str(end - timedelta(days=90)), "endDate": str(end), "rowLimit": 1000}
         titles = [p["title"] for p in existing]
@@ -152,27 +216,47 @@ def gsc_data(creds, blog_url, existing, used):
         queries = [r["keys"][0] for r in rows
                    if r["impressions"] >= 50 and 8 <= r["position"] <= 30
                    and not too_close(r["keys"][0], titles + used, 0.5)][:15]
-        rows = sc.searchanalytics().query(siteUrl=site, body={**body, "dimensions": ["page"]}).execute().get("rows", [])
-        by_url = {p["url"]: p["title"] for p in existing}
-        refresh = [(by_url[r["keys"][0]], r["keys"][0], int(r["impressions"]), r["ctr"])
-                   for r in rows if r["keys"][0] in by_url and r["impressions"] >= 200 and r["ctr"] < 0.015]
-        refresh.sort(key=lambda x: -x[2])
-        with open("REFRESH.md", "w", encoding="utf-8") as f:
-            f.write("# Posts to refresh (high impressions, low CTR)\n\nGenerated %s. Rewrite title and meta description first.\n\n" % date.today())
-            for t, u, imp, ctr in refresh[:30]:
-                f.write("- [%s](%s): %d impressions, CTR %.2f%%\n" % (t, u, imp, ctr * 100))
-        print("GSC: %d opportunity queries, %d refresh candidates" % (len(queries), len(refresh)))
-        return queries, refresh
+        if date.today().weekday() == 0 or not os.path.exists("REFRESH.md"):   # weekly
+            rows = sc.searchanalytics().query(siteUrl=site, body={**body, "dimensions": ["page"]}).execute().get("rows", [])
+            by_url = {p["url"]: p["title"] for p in existing}
+            pages = [{"url": r["keys"][0], "title": by_url[r["keys"][0]], "imp": int(r["impressions"]),
+                      "ctr": r["ctr"], "pos": r["position"]} for r in rows if r["keys"][0] in by_url]
+            write_refresh([p for p in pages if 8 <= p["pos"] <= 30 and p["imp"] >= 50],
+                          [p for p in pages if p["imp"] >= 200 and p["ctr"] < 0.015])
+            print("REFRESH.md written")
+        return queries
     except Exception:
-        print("GSC skipped.")
-        return [], []
+        return []
 
 
-def strategist(cluster, pillar_exists, auto, gsc_q, titles, used, rejected):
+def choose_type(today=None):
+    """Weekly mix: Monday = timely weekly preview; other days balance evergreen vs comparison toward the 60/20 targets."""
+    today = today or date.today()
+    if today.weekday() == 0:
+        return "timely"
+    hist = []
+    if os.path.exists("runs.csv"):
+        try:
+            hist = [r.get("content_type", "") for r in list(csv.DictReader(open("runs.csv", encoding="utf-8")))[-10:]]
+        except Exception:
+            hist = []
+    def deficit(t):
+        return MIX[t] - (hist.count(t) + MIX[t] * 4) / (len(hist) + 4)
+    return max(("evergreen", "comparison"), key=deficit)
+
+
+TYPE_HINT = {
+    "evergreen": "evergreen how-to or explainer posts that answer one beginner or intermediate question",
+    "comparison": "comparison or tool posts (X vs Y, which tool or approach fits which trader) where an affiliate recommendation fits naturally",
+}
+
+
+def strategist(cluster, ctype, pillar_exists, auto, gsc_q, titles, used, rejected):
     mode = ("Write supporting posts for this cluster (the pillar already exists)." if pillar_exists else
             "The cluster PILLAR is missing: all 5 candidates must be broad pillar-style guides for: " + cluster["pillar_topic"])
     out = parse(ask(f"""Act as a senior SEO strategist with 15 years of experience running a trading education blog
-monetized with AdSense. Cluster: {cluster['name']}. {mode}
+monetized with AdSense (affiliate offers later). Cluster: {cluster['name']}. {mode}
+Content type wanted this time: {TYPE_HINT[ctype]}.
 Real search phrases (Google autocomplete): {json.dumps(auto)}
 Search Console queries ranking at positions 8-30 that no post targets (prefer these): {json.dumps(gsc_q)}
 Existing post titles (avoid overlap and cannibalization): {json.dumps(titles[-250:])}
@@ -180,58 +264,87 @@ Already used keywords: {json.dumps(used[-100:])}
 Rejected this run: {json.dumps(rejected)}
 Return a JSON list of exactly 5 candidates. Each has keys:
 primary_keyword (4+ words, a real searchable phrase), secondary_keywords (5-8 strings), search_intent,
-why_winnable, difficulty ("low"|"medium"|"high"), monetization_fit, cluster, cannibalization_risk ("low"|"medium"|"high"),
-score (0-100 integer). Educational topics only, no signals."""))
+why_winnable, difficulty ("low"|"medium"|"high"), cannibalization_risk ("low"|"medium"|"high"), cluster,
+winnability (0-10, long-tail and low competition = high), intent_match (0-10, clear intent a page can satisfy),
+monetization_score (0-10, high-value finance topic or a tool/platform where an affiliate fits), freshness (0-10, evergreen=5, current interest higher).
+Educational topics only, no signals."""))
     return out if isinstance(out, list) else out.get("candidates", [])
 
 
-def choose(cands, titles, used, gsc_q):
+def score_topic(c, gap10, gsc_hit):
+    g = lambda k: max(0.0, min(10.0, float(c.get(k, 5))))
+    parts = {"winnability": W_WINNABILITY * g("winnability") / 10, "intent": W_INTENT * g("intent_match") / 10,
+             "monetization": W_MONETIZATION * g("monetization_score") / 10,
+             "cluster_gap": W_CLUSTER_GAP * gap10 / 10, "freshness": W_FRESHNESS * g("freshness") / 10}
+    if gsc_hit:
+        parts["gsc_bonus"] = GSC_BONUS
+    return round(min(100.0, sum(parts.values())), 1), {k: round(v, 1) for k, v in parts.items()}
+
+
+def choose(cands, titles, used, gsc_q, gap10, rejected):
     ok = []
     for c in cands:
         try:
             kw = c["primary_keyword"].strip()
             if c.get("difficulty", "").lower() == "high" or c.get("cannibalization_risk", "").lower() != "low":
                 continue
-            if len(kw.split()) < 4 or too_close(kw, titles + used):
+            if len(kw.split()) < 4 or too_close(kw, titles + used + rejected):
                 continue
-            bonus = 10 if any(overlap(kw, q) >= 0.5 for q in gsc_q) else 0
-            ok.append((int(c.get("score", 0)) + bonus, c))
+            sc, parts = score_topic(c, gap10, any(overlap(kw, q) >= 0.5 for q in gsc_q))
+            c["topic_score"], c["breakdown"] = sc, parts
+            ok.append((sc, c))
         except Exception:
             continue
     return max(ok, key=lambda x: x[0])[1] if ok else None
 
 
-def pick_topic(existing, used, creds, blog_url):
+def pick_topic(existing, used, creds, blog_url, ctype, rejected):
     titles = [p["title"] for p in existing]
     clusters = json.load(open("clusters.json", encoding="utf-8"))
-    cluster = pick_cluster(clusters, existing, used)
-    print("Chosen cluster:", cluster["name"])
+    if ctype == "timely" and "weekly forex market preview %s" % date.today().isoformat() in used:
+        ctype = "evergreen"
+    if ctype == "timely":
+        cluster = next((c for c in clusters if c["name"] == "Forex Basics"), clusters[0])
+        ratio = 1.0
+    else:
+        cluster, ratio = pick_cluster(clusters, existing, used)
+    print("Chosen cluster:", cluster["name"], "| content type:", ctype)
+    gap10 = 10 * (1 - min(1.0, ratio))
     pillar_post = max(existing, key=lambda p: overlap(cluster["pillar_keyword"], p["title"]), default=None)
     pillar_url = pillar_post["url"] if pillar_post and overlap(cluster["pillar_keyword"], pillar_post["title"]) >= 0.5 else None
     pillar_exists = bool(pillar_url) or cluster["pillar_keyword"] in used
-    gsc_q, _ = gsc_data(creds, blog_url, existing, used)
+    gsc_q = gsc_data(creds, blog_url, existing, used)
 
-    # owner seed file first
-    if os.path.exists("topics_seed.txt"):
+    if ctype == "timely":
+        d = date.today()
+        return {"primary_keyword": "weekly forex market preview", "used_key": "weekly forex market preview %s" % d.isoformat(),
+                "secondary_keywords": ["forex weekly outlook", "economic calendar this week", "major currency pairs",
+                                       "market sessions", "central bank events"],
+                "search_intent": "timely informational", "why_winnable": "recurring weekly post that uses the live chart and calendar",
+                "difficulty": "low", "cluster": cluster["name"], "content_type": "timely", "min_words": TIMELY_MIN,
+                "week_label": d.strftime("%B ") + str(d.day), "topic_score": "fixed", "breakdown": {}}, cluster, pillar_url
+
+    if os.path.exists("topics_seed.txt"):   # owner seed file first
         for line in open("topics_seed.txt", encoding="utf-8"):
             kw = line.strip()
-            if kw and not kw.startswith("#") and kw not in used and not too_close(kw, titles):
+            if kw and not kw.startswith("#") and kw not in used and kw not in rejected and not too_close(kw, titles):
                 print("Topic from seed file:", kw)
                 return {"primary_keyword": kw, "secondary_keywords": [], "search_intent": "from owner seed file",
-                        "why_winnable": "owner picked it from Search Console", "difficulty": "n/a", "score": "n/a",
-                        "cluster": cluster["name"]}, cluster, pillar_url
+                        "why_winnable": "owner picked it from Search Console", "difficulty": "n/a",
+                        "cluster": cluster["name"], "content_type": ctype, "topic_score": "seed", "breakdown": {}}, cluster, pillar_url
     auto = []
     try:
         auto = autocomplete(cluster)
     except Exception:
         print("Autocomplete failed, using model-only ideas.")
-    rejected = []
+    rej = list(rejected)
     for _ in range(3):
-        cands = strategist(cluster, pillar_exists, auto, gsc_q, titles, used, rejected)
-        pick = choose(cands, titles, used, gsc_q)
+        cands = strategist(cluster, ctype, pillar_exists, auto, gsc_q, titles, used, rej)
+        pick = choose(cands, titles, used, gsc_q, gap10, rejected)
         if pick:
+            pick["content_type"] = ctype
             return pick, cluster, pillar_url
-        rejected += [c.get("primary_keyword", "") for c in cands]
+        rej += [c.get("primary_keyword", "") for c in cands]
         print("No candidate passed the filters, retrying.")
     raise SystemExit("No acceptable topic found")
 
@@ -263,7 +376,22 @@ REVISION: improve the previous draft instead of starting over. Fix every issue b
 Issues: {json.dumps(feedback)}
 Previous draft html: {prior['html']}
 """
+    ctype = pick.get("content_type", "evergreen")
+    mn, mx = (pick.get("min_words", MIN_WORDS), TIMELY_MAX if ctype == "timely" else MAX_WORDS)
+    type_block = {
+        "evergreen": "POST TYPE: evergreen how-to / explainer. Answer the question, give steps, common mistakes and hypothetical examples.",
+        "comparison": ("POST TYPE: comparison / tool post. Compare 2-4 options (tools, platforms, order types or approaches) in a <table> using neutral "
+                       "criteria (features, cost structure in general terms, learning curve, who it suits), then say which kind of trader each fits. "
+                       "NEVER rank brokers or claim 'best broker' / 'top broker'. Do not invent prices, fees or ratings. "
+                       "Use the [AFFILIATE: ...] placeholders where a product recommendation fits."),
+        "timely": ("POST TYPE: weekly market preview for the week of %s. Qualitative only: how to prepare for the week, which regular event types "
+                   "(central bank decisions, inflation, jobs data, market sessions) tend to move markets and how to read the calendar widget. "
+                   "NO price targets, NO price levels, NO predictions, NO signals, NO claimed specific events or dates; tell the reader to check "
+                   "the live calendar. The title must read like 'Weekly Forex Market Preview: Week of %s'. 0-2 affiliate placeholders are fine."
+                   % (pick.get("week_label", ""), pick.get("week_label", ""))),
+    }[ctype]
     return parse(ask(models=WRITER_MODELS, prompt=f"""Act as a senior SEO content writer (15 years experience) for an educational trading blog.
+{type_block}
 Write an article for primary keyword: "{pick['primary_keyword']}"
 Secondary keywords: {json.dumps(pick.get('secondary_keywords', []))}. Search intent: {pick.get('search_intent', '')}. Cluster: {cluster['name']}.
 
@@ -280,7 +408,7 @@ OUTPUT HTML BODY ONLY (no h1, html or body tags), plain formatting, in this orde
 9. AFFILIATE placeholders: in the body (not intro, not FAQ) write exactly 1 or 2 placeholders in the form [AFFILIATE: product type]
    (for example [AFFILIATE: charting platform], [AFFILIATE: trading journal software]) inside a sentence where a tool recommendation fits
    naturally. Never invent a URL, brand claim or price for them.
-Length: aim for about 1800 words ({MIN_WORDS} minimum, {MAX_WORDS} maximum); each H2 section needs 150-250 words of substance (explanations, examples, common mistakes), no padding, original angle, neutral human tone. Do not invent personal anecdotes.
+Length: aim for about {mn + 300} words ({mn} minimum, {mx} maximum); each H2 section needs 150-250 words of substance (explanations, examples, common mistakes), no padding, original angle, neutral human tone. Do not invent personal anecdotes.
 
 LINKS
 - Up to 5 internal links (aim for 3), natural sentences, descriptive anchor text, exact URLs only from this list. If an entry has pillar=true, link it.
@@ -289,7 +417,7 @@ LINKS
   {json.dumps(cands)}
 - 1 to 2 external links to authority pages ONLY on these domains: {ALLOW_DOMAINS}. Only link URLs you are certain exist
   (a domain homepage is safest, e.g. https://www.investor.gov/). Otherwise skip.
-HARD RULES: never give buy/sell signals, never promise profit, never invent prices, statistics, dates or study names
+HARD RULES: never give buy/sell signals, never promise profit, never claim 'best broker' or 'top broker', never invent prices, statistics, dates or study names
 (generic numbers only if clearly labelled as hypothetical examples). Never use the words: {BANNED}.
 {revise}
 Return JSON with keys: title (under 60 chars, primary keyword near the front), meta_description (150-155 characters exactly),
@@ -357,10 +485,10 @@ Return JSON: {{"meta_description": "..."}}"""))
 def ensure_internal_links(body, cands, internal, need=3):
     need = min(need, len(cands))
     have = {u.split("#")[0] for u in re.findall(r'<a\s[^>]*?href="([^"]+)"', body)} & internal
-    if len(have) >= need:
-        return body
-    extra = [c for c in cands if c["url"] not in have and url_ok(c["url"], True)][:need - len(have) + 1]
-    extra.sort(key=lambda c: not c["pillar"])
+    pool = [c for c in cands if c["url"] not in have and url_ok(c["url"], True)]
+    pillar = [c for c in pool if c["pillar"]]
+    others = [c for c in pool if not c["pillar"]]
+    extra = (pillar + others[:max(0, need - len(have) - len(pillar))])[:max(0, 5 - len(have))]
     if not extra:
         return body
     block = "<h3>Related reading</h3><ul>" + "".join(
@@ -369,6 +497,7 @@ def ensure_internal_links(body, cands, internal, need=3):
 
 
 def expand(art, pick):
+    MIN_WORDS = pick.get("min_words", globals()["MIN_WORDS"])
     for _ in range(2):
         body = art["html"]
         n = len(text_of(body).split())
@@ -395,8 +524,10 @@ no links. Return JSON: {{"extra_html": "..."}}"""), )
         art["html"] = place(body, "<!--CALENDAR-->", extra + "<!--CALENDAR-->", r"<h2[^>]*>\s*(FAQ|Frequently)", False)
 
 
-def rule_checks(art, body, pick, internal, n_cands=3):
+def rule_checks(art, body, pick, internal, n_cands=3, pillar_url=None):
     fails = []
+    timely = pick.get("content_type") == "timely"
+    mn, mx = pick.get("min_words", MIN_WORDS), (TIMELY_MAX if timely else MAX_WORDS)
     kw = pick["primary_keyword"].lower()
     plain = " ".join(text_of(body).split())
     n = len(plain.split())
@@ -413,8 +544,8 @@ def rule_checks(art, body, pick, internal, n_cands=3):
     if len(text_of(intro).split()) >= 80:
         fails.append("intro is %d words, must be under 80" % len(text_of(intro).split()))
     aff = len(re.findall(r"\[AFFILIATE:[^\]]+\]", body))
-    if not 1 <= aff <= 2:
-        fails.append("need 1 or 2 [AFFILIATE: product type] placeholders, found %d" % aff)
+    if not (0 if timely else 1) <= aff <= 2:
+        fails.append("need %s [AFFILIATE: product type] placeholders, found %d" % ("0 to 2" if timely else "1 or 2", aff))
     faq = re.split(r"<h2[^>]*>\s*(?:FAQ|Frequently)", body, flags=re.I)
     if len(faq) < 2 or len(re.findall(r"<h3", faq[-1], re.I)) != 4:
         fails.append("FAQ must have exactly 4 H3 questions")
@@ -423,8 +554,13 @@ def rule_checks(art, body, pick, internal, n_cands=3):
     need = min(3, n_cands)
     if not need <= len(links) <= 5:
         fails.append("internal links (valid, distinct) = %d, need %d-5" % (len(links), need))
-    if not MIN_WORDS <= n <= MAX_WORDS:
-        fails.append("word count %d outside %d-%d" % (n, MIN_WORDS, MAX_WORDS))
+    if not mn <= n <= mx:
+        fails.append("word count %d outside %d-%d" % (n, mn, mx))
+    if pillar_url and pillar_url not in links:
+        fails.append("must link the cluster pillar page with descriptive anchor text")
+    for href, anchor in re.findall(r'<a\s[^>]*?href="([^"]+)"[^>]*>(.*?)</a>', body, flags=re.S):
+        if href.split("#")[0] in internal and text_of(anchor).strip().lower().strip(".:") in VAGUE_ANCHORS:
+            fails.append("vague internal anchor text: '%s'" % text_of(anchor).strip())
     low = plain.lower()
     hit = [b for b in BANNED if b in low]
     if hit:
@@ -478,7 +614,7 @@ def generate(pick, cluster, existing, pillar_url, labels):
         body = ensure_internal_links(body, cands, internal)
         if removed:
             print("Removed bad links:", removed)
-        fails = rule_checks(art, body, pick, internal, len(cands))
+        fails = rule_checks(art, body, pick, internal, len(cands), pillar_url)
         score, fixes = editor(art, body, pick)
         print("Attempt %d: SEO score %d, failed checks: %s" % (attempt + 1, score, fails or "none"))
         cand = {"art": art, "body": body, "fails": fails, "score": score}
@@ -488,8 +624,8 @@ def generate(pick, cluster, existing, pillar_url, labels):
             break
         prior = {"html": art["html"]}
         feedback = fails + fixes
-        feedback.append("current word count is %d; expand every section with concrete explanation and examples to reach about 1800 words"
-                        % len(text_of(body).split()))
+        feedback.append("current word count is %d; the minimum for this post is %d, expand sections with concrete explanation and examples"
+                        % (len(text_of(body).split()), pick.get("min_words", MIN_WORDS)))
         if removed:
             feedback.append("these links were broken or not allowed and removed, replace with valid ones: %s" % removed)
     if best is None:
@@ -544,17 +680,15 @@ def tv_calendar(first=False):
 
 
 def newsletter_inline():
-    if "ACCOUNT_ID" in NEWSLETTER_ENDPOINT:
-        print("WARNING: NEWSLETTER_ENDPOINT not configured, inline signup block skipped.")
+    if NEWSLETTER_ENDPOINT.startswith("PASTE_"):
+        print("WARNING: NEWSLETTER_ENDPOINT not set, inline signup block skipped.")
         return ""
     try:
         t = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "newsletter-inline.html"), encoding="utf-8").read()
     except OSError:
         return ""
-    extra = "".join("d.append(%s,%s);" % (json.dumps(k), json.dumps(v)) for k, v in NEWSLETTER_EXTRA.items())
     for k, v in {"UID": "".join(random.choices("abcdef0123456789", k=6)), "PRIVACY_URL": PRIVACY_URL,
-                 "EMAIL_FIELD": NEWSLETTER_EMAIL_FIELD, "SOURCE_FIELD": NEWSLETTER_SOURCE_FIELD,
-                 "ENDPOINT": NEWSLETTER_ENDPOINT, "EXTRA_FIELDS_JS": extra}.items():
+                 "CHECKLIST_URL": CHECKLIST_URL, "ENDPOINT": NEWSLETTER_ENDPOINT}.items():
         t = t.replace("{{%s}}" % k, v)
     return t
 
@@ -639,9 +773,33 @@ def build_post(best, pick, cluster):
     tail = ""
     if "not financial advice" not in body.lower():
         tail += DISCLAIMER
-    if aff:
+    broker_claim = bool(BROKER_CLAIM.search(art["title"] + " " + text_of(body)))
+    if aff or broker_claim:
         tail += AFFILIATE_DISCLOSURE
+    if broker_claim:
+        comment = comment.replace("\n-->\n", "\nBROKER CLAIM FOUND (best/top broker wording): disclosure line added, rewrite the claim or verify it\n-->\n")
     return comment + img + body + tail + author_block() + newsletter_inline(), labels, needs_review
+
+
+RUNS_HEADER = ["date", "content_type", "cluster", "primary_keyword", "title", "word_count", "seo_score",
+               "affiliate_slots", "topic_score", "score_breakdown", "max_similarity"]
+
+
+def write_links_to_add(title, slug, pick, existing, pillar_url):
+    """LINKS-TO-ADD.md: older posts that should link to the new one. Published posts are never edited automatically."""
+    q = pick["primary_keyword"] + " " + title
+    rel = sorted((p for p in existing if is_trading(p)), key=lambda p: -overlap(q, p["title"] + " " + " ".join(p["labels"])))[:5]
+    rel = [p for p in rel if overlap(q, p["title"] + " " + " ".join(p["labels"])) > 0.03 or p["url"] == pillar_url]
+    new = not os.path.exists("LINKS-TO-ADD.md")
+    with open("LINKS-TO-ADD.md", "a", encoding="utf-8") as f:
+        if new:
+            f.write("# Older posts that should link to each new draft\n\nAfter you publish a draft, add one natural link to it "
+                    "in each post below (edit by hand in Blogger, HTML view). Nothing here is edited automatically.\n")
+        f.write("\n## %s (%s)\nDraft slug: `%s`. Suggested anchor text: \"%s\"\n" % (title, date.today(), slug, pick["primary_keyword"]))
+        for p in rel:
+            f.write("- [%s](%s)\n" % (p["title"], p["url"]))
+        if not rel:
+            f.write("- no closely related older posts found\n")
 
 
 def main():
@@ -655,10 +813,6 @@ def main():
     existing = get_existing(blogger, blog_id)
     print("Existing live posts:", len(existing))
     blog_url = blogger.blogs().get(blogId=blog_id, fields="url").execute()["url"]
-    pick, cluster, pillar_url = pick_topic(existing, used, creds, blog_url)
-    print("TOPIC: %s | cluster %s | intent: %s | difficulty %s | score %s\nWHY: %s" % (
-        pick["primary_keyword"], cluster["name"], pick.get("search_intent"), pick.get("difficulty"),
-        pick.get("score"), pick.get("why_winnable")))
 
     freq = {}
     for p in existing:
@@ -666,9 +820,29 @@ def main():
             freq[l] = freq.get(l, 0) + 1
     labels = sorted(freq, key=lambda l: -freq[l])[:60]
 
-    best = generate(pick, cluster, existing, pillar_url, labels)
+    ctype, rejected, best = choose_type(), [], None
+    for _ in range(3):
+        pick, cluster, pillar_url = pick_topic(existing, used, creds, blog_url, ctype, rejected)
+        ctype = pick["content_type"]
+        print("TOPIC: %s | type %s | cluster %s | intent: %s | difficulty %s\nTOPIC SCORE: %s %s\nWHY: %s" % (
+            pick["primary_keyword"], ctype, cluster["name"], pick.get("search_intent"), pick.get("difficulty"),
+            pick.get("topic_score"), json.dumps(pick.get("breakdown", {})), pick.get("why_winnable")))
+        best = generate(pick, cluster, existing, pillar_url, labels)
+        sim, sim_title = max_similarity(text_of(best["body"]), existing)
+        print("Similarity guard: max cosine %.2f vs '%s' (limit %.2f)" % (sim, sim_title, SIM_LIMIT))
+        if sim < SIM_LIMIT:
+            break
+        print("Rejected: draft too similar to an existing post.")
+        rejected.append(pick["primary_keyword"])
+        best = None
+    if best is None:
+        print("SKIPPED today: every candidate was too similar to an existing post. Nothing saved.")
+        return
+
     body, post_labels, needs_review = build_post(best, pick, cluster)
     title = best["art"]["title"]
+    aff_slots = len(re.findall(r"\[AFFILIATE:[^\]]+\]", body))
+    words_n = len(text_of(best["body"]).split())
     print("RESULT: title=%r seo_score=%d needs_review=%s failed_checks=%s" % (
         title, best["score"], needs_review, best["fails"] or "none"))
 
@@ -678,14 +852,17 @@ def main():
         return
     blogger.posts().insert(blogId=blog_id, isDraft=True,
                            body={"title": title, "content": body, "labels": post_labels}).execute()
-    used.append(pick["primary_keyword"])
+    used.append(pick.get("used_key", pick["primary_keyword"]))
     json.dump(used, open("used.json", "w"), indent=1)
     new_file = not os.path.exists("runs.csv")
     with open("runs.csv", "a", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         if new_file:
-            w.writerow(["date", "keyword", "title", "word_count"])
-        w.writerow([date.today().isoformat(), pick["primary_keyword"], title, len(text_of(best["body"]).split())])
+            w.writerow(RUNS_HEADER)
+        w.writerow([date.today().isoformat(), ctype, cluster["name"], pick["primary_keyword"], title, words_n,
+                    best["score"], aff_slots, pick.get("topic_score"), json.dumps(pick.get("breakdown", {})), round(sim, 2)])
+    slug = re.sub(r"[^a-z0-9-]+", "-", best["art"].get("slug", "").lower()).strip("-")
+    write_links_to_add(title, slug, pick, existing, pillar_url)
     print("Draft saved:", title)
 
 

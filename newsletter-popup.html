@@ -2,17 +2,18 @@
 <script>
 (function () {
   // ===== EDIT THESE =====================================================
+  var POPUP_ENABLED = false;                    // popup is OFF for now; the inline block under each article stays on
   var DELAY_SECONDS = 12;                       // allowed 10 to 15
-  var PRIVACY_URL   = '/p/privacy-policy.html'; // your privacy policy page
-  var ENDPOINT      = 'https://assets.mailerlite.com/jsonp/ACCOUNT_ID/forms/FORM_ID/subscribe'; // MailerLite embedded form action URL (swap for Brevo)
-  var EMAIL_FIELD   = 'fields[email]';          // Brevo: EMAIL
-  var SOURCE_FIELD  = 'fields[source_url]';     // custom field in your provider that stores the post URL
-  var EXTRA_FIELDS  = { 'ml-submit': '1', 'anticsrf': 'true' }; // MailerLite extras; use {} for Brevo
+  var PRIVACY_URL   = '/p/privacy-policy.html'; // must mention emails stored in a Google Sheet
+  var CHECKLIST_URL = '/p/trading-checklist.html';
+  var ENDPOINT      = 'PASTE_APPS_SCRIPT_URL_HERE'; // Apps Script web app /exec URL
   var DISMISS_DAYS  = 14;
   var STORE_KEY     = 'nlp_state_v1';
   // ======================================================================
 
-  if (/ACCOUNT_ID|FORM_ID/.test(ENDPOINT)) { if (window.console) console.warn('Newsletter popup: set ENDPOINT first'); return; }
+  if (!POPUP_ENABLED) return;
+  if (ENDPOINT === 'PASTE_APPS_SCRIPT_URL_HERE') { if (window.console) console.warn('Newsletter popup: set ENDPOINT first'); return; }
+
   var delay = Math.min(15, Math.max(10, DELAY_SECONDS)) * 1000;
 
   // Single post pages only: /YYYY/MM/slug.html. Not home, search, labels, static pages, previews, iframes.
@@ -76,15 +77,15 @@
       (mobile ? '' : '<div class="nlp-bd"></div>') +
       '<div class="nlp-box" role="dialog"' + (mobile ? '' : ' aria-modal="true"') + ' aria-labelledby="nlp-h" aria-describedby="nlp-p" tabindex="-1">' +
       '<button type="button" class="nlp-x" aria-label="Close">&times;</button>' +
-      '<p class="nlp-h" id="nlp-h">Free weekly trading discipline checklist</p>' +
-      '<p class="nlp-p" id="nlp-p">One short email a week on risk management and routine. Educational only, no signals.</p>' +
+      '<p class="nlp-h" id="nlp-h">Free trading discipline checklist</p>' +
+      '<p class="nlp-p" id="nlp-p">A short checklist for risk management and trading routine. Educational only, no signals.</p>' +
       '<form novalidate>' +
       '<input type="email" name="email" required autocomplete="email" placeholder="you@example.com" aria-label="Email address">' +
       '<input class="nlp-hp" type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">' +
       '<input type="hidden" name="post_url">' +
-      '<button type="submit" class="nlp-b">Send me the checklist</button>' +
+      '<button type="submit" class="nlp-b">Get the checklist</button>' +
       '<p class="nlp-msg" role="status" aria-live="polite"></p>' +
-      '<p class="nlp-c">By subscribing you agree to receive emails from this blog. Unsubscribe any time. See the <a href="' + PRIVACY_URL + '">Privacy Policy</a>.</p>' +
+      '<p class="nlp-c">By submitting you agree to receive occasional emails from this blog and accept the <a href="' + PRIVACY_URL + '">Privacy Policy</a>.</p>' +
       '</form></div>';
 
     // Keep clear of an AdSense anchor ad pinned to the bottom (mobile card).
@@ -134,22 +135,22 @@
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(em)) {
         msg.style.color = '#b00020'; msg.textContent = 'Please enter a valid email address.'; form.email.focus(); return;
       }
-      if (form.website.value) { done(); return; } // honeypot: pretend success, send nothing
       btn.disabled = true;
-      var d = new FormData();
-      d.append(EMAIL_FIELD, em);
-      d.append(SOURCE_FIELD, form.post_url.value);
-      for (var k in EXTRA_FIELDS) if (Object.prototype.hasOwnProperty.call(EXTRA_FIELDS, k)) d.append(k, EXTRA_FIELDS[k]);
+      // Success means "request sent", not "confirmed": no-cors hides the reply, and no email is sent.
+      var d = new URLSearchParams();
+      d.append('email', em);
+      d.append('source_url', form.post_url.value);
+      d.append('website', form.website.value); // honeypot, the Apps Script ignores filled ones
       fetch(ENDPOINT, { method: 'POST', mode: 'no-cors', body: d }).then(done).catch(function () {
         btn.disabled = false; msg.style.color = '#b00020';
-        msg.textContent = 'Could not subscribe right now. Please try again.';
+        msg.textContent = 'Could not send right now. Please try again.';
       });
     });
     function done() {
       save({ subscribed: true });
       box.innerHTML = '<button type="button" class="nlp-x" aria-label="Close">&times;</button>' +
-        '<p class="nlp-h" id="nlp-h">Thanks, you are almost in</p>' +
-        '<p class="nlp-p" role="status" aria-live="polite">Check your inbox and confirm your subscription to get the checklist.</p>';
+        '<p class="nlp-h" id="nlp-h">Thanks!</p>' +
+        '<p class="nlp-p" role="status" aria-live="polite"><a href="' + CHECKLIST_URL + '">Open the trading discipline checklist</a></p>';
       box.querySelector('.nlp-x').addEventListener('click', close);
       box.focus({ preventScroll: true });
     }
