@@ -841,7 +841,7 @@ def main():
 
     body, post_labels, needs_review = build_post(best, pick, cluster)
     title = best["art"]["title"]
-    aff_slots = len(re.findall(r"\[AFFILIATE:[^\]]+\]", body))
+    aff_slots = len(re.findall(r"\[AFFILIATE:[^\]]+\]", best["body"]))
     words_n = len(text_of(best["body"]).split())
     print("RESULT: title=%r seo_score=%d needs_review=%s failed_checks=%s" % (
         title, best["score"], needs_review, best["fails"] or "none"))
