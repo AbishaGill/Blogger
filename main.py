@@ -239,8 +239,9 @@ def pick_topic(existing, used, creds, blog_url):
 # ---------- article ----------------------------------------------------------
 def is_trading(p):
     clusters = json.load(open("clusters.json", encoding="utf-8"))
-    return any(in_cluster(c, p["title"], p["labels"]) for c in clusters) or any(
-        w in p["title"].lower() for w in ("trading", "trader", "forex", "stock", "market", "invest"))
+    return any(in_cluster(c, p["title"], p["labels"]) for c in clusters) or bool(re.search(
+        r"\b(trading|traders?|forex|stocks?|stock market|crypto|investing|investors?|brokers?)\b", p["title"], re.I)
+        and not re.search(r"\blive ?stock\b", p["title"], re.I))
 
 
 def related_candidates(topic, existing, pillar_url, n=25):
