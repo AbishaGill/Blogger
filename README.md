@@ -31,6 +31,26 @@ The model proposes a widget plan; code validates it.
 - `symbols.json` is the verified list. Re-check it with `python verify_symbols.py` (needs `pip install playwright`); it renders each symbol in Chromium and keeps only those without "This symbol isn't available here". `TVC:DXY`, `SP:SPX`, `NASDAQ:NDX` and `TVC:DJI` fail and are excluded.
 - The top comment shows the plan under WIDGETS.
 
+## Images (drawn in code, no stock photos)
+`visuals.py` (matplotlib + numpy) draws everything from synthetic candles. Nothing is real market data and every diagram says so.
+- **Featured image** (1200x630): branded card with the post title, cluster and blog name. Every post gets one, placed under the Quick answer.
+- **21 diagrams**: head and shoulders (and inverse), double top and bottom, ascending/descending/symmetrical triangle, bull and bear flag, rising and falling wedge, cup and handle, support and resistance, trend channel, breakout and retest, candlestick anatomy, doji, hammer, engulfing, risk-reward box, position size diagram. Colours: blue and orange (colour-blind safe) on white.
+- The model returns a visual plan in the same JSON as the article (no extra Gemini call) and puts `<!--VISUAL:type-->` markers in the text. Code validates the types, keeps at most 4 diagrams, and a post that explains chart patterns must have one diagram per pattern (so it explains at most 4).
+- Tools, platform and comparison posts get only the featured image plus invisible `<!-- SCREENSHOT HERE: ... -->` comments. The top comment lists them under SCREENSHOTS TO ADD; take those screenshots yourself.
+- HTML: `figure` + `figcaption` (diagrams), descriptive alt text, `width`/`height` (no layout shift), `loading="lazy"` below the featured image, descriptive file names (for example `head-and-shoulders-pattern-example.webp`), each file well under 150 KB.
+- Pattern posts follow a fixed structure: 3 rules to spot it, what confirms or invalidates it, where it fails, a "Hypothetical example:", a common mistakes section and a "Next read:" link.
+- No section runs past about 300 words without a table, list or image.
+
+## Image hosting (public repo + jsDelivr)
+The Blogger API cannot upload images, so the bot commits them to `assets/` in this repo and serves them from
+`https://cdn.jsdelivr.net/gh/USER/REPO@COMMIT_SHA/assets/file.webp` (pinned to the commit, so caching never serves an old file).
+This works only while the repo is **public**. Do not put secrets, tokens or private notes in this repo; secrets live in GitHub Secrets.
+Every image URL is checked (HTTP 200) before the post is inserted. If hosting fails, the draft is still saved without images and a WARNING is logged; the run is never blocked.
+`backups/` is git-ignored so draft text never becomes public.
+
+## Add images to an existing draft
+`add_visuals.py` (run from inside this folder): `python add_visuals.py "Exact draft title"` shows the plan; add `--apply` to back up the draft to `backups/`, host the images, insert them (images only, text is verified byte-for-byte unchanged) and confirm the post is still a draft. In code: `add_visuals_to_existing_draft(title)`. Needs a browser login as the blog owner (credentials stay in memory) or the bot's environment variables.
+
 ## Quality gate
 Code checks title length and naturalness, meta length, keyword in the intro, headings, Quick answer, 5-7 H2, intro under 80 words, 4 FAQ, 3-5 internal links (cluster pillar required, no vague anchors like "click here"), 1400-2200 words (1000-1800 for the weekly preview), 1-2 affiliate placeholders on their own lines, banned phrases (including filler such as "delve", "landscape", "unlock", "ultimate guide"; "leverage" is only banned as a verb), first-person experience claims, and template rules (comparison table, verdict, no prices). "Best/top broker" wording is allowed only with the affiliate disclosure line, which code adds and flags in the top comment.
 Every link is checked (HTTP 200, external only from an authority allowlist). A second Gemini pass scores the draft; up to 2 rewrites.
@@ -53,7 +73,7 @@ Set AUTHOR_NAME (real name) and AUTHOR_BIO (one true sentence) at the top of `ma
 - Dry run: Actions > daily-drafts > Run workflow > tick `dry_run`. Prints the article, inserts nothing.
 - Search Console (optional): set repo variable `USE_GSC=true`. Needs a refresh token that also has the
   `webmasters.readonly` scope; otherwise it is skipped silently. It prioritizes queries at positions 8-30 and writes `REFRESH.md`.
-- Secrets: BLOGGER_REFRESH_TOKEN, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, BLOG_ID, GEMINI_API_KEY; optional UNSPLASH_ACCESS_KEY or PEXELS_API_KEY.
+- Secrets: BLOGGER_REFRESH_TOKEN, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, BLOG_ID, GEMINI_API_KEY.
 
 ## Email capture (collect only, no sending)
 Emails go into a Google Sheet through a free Apps Script web app. Nothing is sent to subscribers.

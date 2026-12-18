@@ -65,6 +65,16 @@ UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.3
 DRY_RUN = os.environ.get("DRY_RUN", "").strip().lower() in ("1", "true", "yes")
 USE_GSC = os.environ.get("USE_GSC", "").strip().lower() in ("1", "true", "yes")
 
+try:
+    import visuals as V
+except Exception as e:   # matplotlib missing etc.: posts are still saved, just without images
+    V = None
+    print("WARNING: image library unavailable:", str(e)[:100])
+IMAGE_REPO = os.environ.get("GITHUB_REPOSITORY") or "AbishaGill/Blogger"   # public repo served through jsDelivr
+MAX_VISUALS = 4
+VISUAL_MARK = re.compile(r"<!--\s*VISUAL:([a-z-]+)\s*-->")
+SHOT_MARK = re.compile(r"<!--\s*SCREENSHOT:(.*?)-->", re.S)
+
 client = genai.Client()
 CFG = types.GenerateContentConfig(response_mime_type="application/json")
 
@@ -426,6 +436,17 @@ TEMPLATES = {
  0-2 affiliate placeholders are fine.""",
 }
 
+PATTERN_BLOCK = """PATTERN POSTS: explain at most 4 chart patterns (each gets one diagram). Give each pattern its own <h3> (under an H2 for reversal or continuation patterns).
+ For every pattern: (1) 'How to spot it' as a numbered <ol> of exactly 3 rules; (2) one short paragraph on what confirms it and what invalidates it;
+ (3) one short paragraph on where it fails; (4) a paragraph that starts 'Hypothetical example:' (round, made-up numbers or none); then the marker
+ <!--VISUAL:type--> for that pattern. Add an H2 about common mistakes. Right before the FAQ add one sentence starting 'Next read:' with one link to a related post from the list."""
+
+
+def is_pattern_post(pick):
+    return bool(re.search(r"pattern|candlestick|head and shoulders|triangle|\bflags?\b|wedge|cup and handle|double (?:top|bottom)|support and resistance|channel",
+                          pick["primary_keyword"], re.I))
+
+
 CALENDAR_CCY = ["USD", "EUR", "GBP", "JPY", "AUD", "CAD", "CHF", "NZD"]
 
 
@@ -441,6 +462,9 @@ Previous draft html: {prior['html']}
     tpl = pick.get("template", "explainer")
     mn, mx = (pick.get("min_words", MIN_WORDS), TIMELY_MAX if ctype == "timely" else MAX_WORDS)
     tpl_text = TEMPLATES[tpl].replace("{week}", pick.get("week_label", ""))
+    if is_pattern_post(pick) and tpl != "comparison":
+        tpl_text += "\n" + PATTERN_BLOCK
+    vtypes = list(V.LIBRARY) if V else []
     aff_rule = ("0 to 2" if ctype == "timely" else "1 or 2")
     return parse(ask(models=WRITER_MODELS, prompt=f"""You are a senior finance writer with 12+ years of experience writing for retail investors, and an SEO professional.
 Write one educational blog article for primary keyword: "{pick['primary_keyword']}".
@@ -470,6 +494,14 @@ Length: about {mn + 300} words ({mn} minimum, {mx} maximum); each H2 needs 150-2
 AFFILIATE PLACEHOLDERS: write {aff_rule} placeholders in the body (not in the intro, the Quick answer or the FAQ), each as its OWN short paragraph, a separate
 sentence, for example <p>Tool I would start with: [AFFILIATE: charting platform]</p>. Never put a placeholder inside another sentence, and never invent a URL, brand, price or claim.
 
+VISUALS: no section may run longer than about 250 words without a table, a list or a visual; one idea per section. Diagrams are drawn by code from this library:
+{vtypes}. Return up to {MAX_VISUALS} in the JSON key visuals and put the marker <!--VISUAL:type--> on its own line right after the paragraph in the section it
+belongs to. Use a diagram only when it teaches what that section explains; a post that explains chart patterns needs one for EVERY pattern it explains.
+Risk posts may use risk-reward-box or position-size-diagram; candlestick posts may use candlestick-anatomy, doji, hammer or engulfing.
+caption = one plain sentence saying what the diagram shows (no prices, no statistics); alt_text = descriptive, uses the topic naturally.
+Tool, platform and comparison posts get NO diagrams (visuals = []). Instead place 1 to 3 markers <!--SCREENSHOT:describe the exact screenshot the owner should take-->
+where a screenshot would help, and list the same descriptions in the JSON key screenshots. Never invent a screenshot or describe one as if it existed.
+
 LINKS
 - Up to 5 internal links (aim for 3), natural sentences, descriptive anchor text, exact URLs only from this list. If an entry has pillar=true, link it.
   Link only when the linked post is genuinely about the same trading subject. NEVER draw analogies to non-trading topics and never link
@@ -487,6 +519,8 @@ widgets: {{"chart": one of {SYMBOLS} or null, "calendar": true or false, "calend
   Chart ONLY if the article is about a specific market or instrument (a forex pair, gold, bitcoin, an index) or is a market preview, else null.
   Calendar ONLY for news trading, economic events, central banks or trading-session timing, else false. Tools, platforms, comparisons, psychology and
   generic how-to posts get neither.
+visuals: [{{"type": one of the library, "caption": "...", "alt_text": "..."}}] as described above,
+screenshots: list of screenshot descriptions (comparison posts only, else []),
 owner_questions: exactly 3 specific questions for the blog owner about THIS article's topic (what did you personally use, what surprised you,
   what mistake did you make), so a short personal note takes 2 minutes,
 claims_to_verify: list of every product feature or pricing claim in the article (empty list if none),
@@ -685,6 +719,50 @@ def rule_checks(art, body, pick, internal, n_cands=3, pillar_url=None):
             fails.append("tell the reader to verify current pricing and limits on the official site")
     if tpl in ("how-to", "explainer") and "hypothetical" not in low:
         fails.append("needs a worked example labelled 'Hypothetical example:'")
+    fails += visual_checks(art, body, pick, tpl, heads)
+    return fails
+
+
+def visual_checks(art, body, pick, tpl, heads):
+    """Visual plan, pattern-post structure and section length."""
+    fails = []
+    marks = VISUAL_MARK.findall(body)
+    shots = SHOT_MARK.findall(body)
+    if tpl == "comparison":
+        if marks:
+            fails.append("comparison posts get no diagrams, remove the <!--VISUAL:...--> markers")
+        if not 1 <= len(shots) <= 4:
+            fails.append("comparison posts need 1 to 3 <!--SCREENSHOT:describe the screenshot--> markers")
+    elif V:
+        if any(t not in V.LIBRARY for t in marks) or len(marks) > MAX_VISUALS or len(set(marks)) != len(marks):
+            fails.append("visual markers must use library types, be unique, and be at most %d" % MAX_VISUALS)
+        if is_pattern_post(pick):
+            pats = []
+            for h in heads:
+                for t in V.patterns_in(text_of(h)):
+                    if t not in pats:
+                        pats.append(t)
+            if len(pats) > MAX_VISUALS:
+                fails.append("explains %d chart patterns, explain at most %d so each gets a diagram" % (len(pats), MAX_VISUALS))
+            miss = [t for t in pats if t not in marks]
+            if miss:
+                fails.append("no <!--VISUAL:type--> marker for these patterns: " + ", ".join(miss))
+            n = max(1, len(pats))
+            if body.lower().count("hypothetical example") < n:
+                fails.append("each pattern needs a paragraph starting 'Hypothetical example:'")
+            if len(re.findall(r"<ol", body, re.I)) < n:
+                fails.append("each pattern needs a numbered <ol> with exactly 3 rules for how to spot it")
+            if not any("mistake" in text_of(h).lower() for h in heads):
+                fails.append("add a common mistakes section")
+            if not re.search(r"next read:?\s*<a|next read:?[^<]{0,40}<a\s", body, re.I):
+                fails.append("add one sentence 'Next read:' linking a related post")
+    for sec in re.split(r"<h2[^>]*>", body, flags=re.I)[1:]:
+        title = text_of(sec.split("</h2>")[0]).strip()
+        if title.lower().startswith(("faq", "frequently")):
+            continue
+        n = len(text_of(sec).split())
+        if n > 320 and not re.search(r"<table|<ul|<ol|<!--\s*VISUAL:", sec, re.I):
+            fails.append("section '%s' is %d words with no table, list or visual; add one or split it" % (title[:40], n))
     return fails
 
 
@@ -714,7 +792,7 @@ def polish(body, art, pick):
 "{pick['primary_keyword']}" by editing, not by starting over:
 - rewrite weak, vague or generic paragraphs with specific nouns and a clear point of view; vary sentence length;
 - cut padding, repeated points and filler; fix awkward or stuffed headings (exact keyword in at most 2 headings);
-- KEEP exactly: every <a> link and its URL, every [AFFILIATE: ...] placeholder as its own short paragraph, the intro (under 80 words), the
+- KEEP exactly: every <a> link and its URL, every <!--VISUAL:...--> and <!--SCREENSHOT:...--> marker in place, every [AFFILIATE: ...] placeholder as its own short paragraph, the intro (under 80 words), the
   'Quick answer:' paragraph (2-3 sentences), the FAQ with exactly 4 <h3>, the number of H2 (5-7), tables, and the 'Hypothetical example' label if present;
 - do NOT add facts, numbers, prices, dates, product claims, first-person experience, a disclaimer, or any of these phrases: {BANNED + VOICE_BANNED};
 - stay at or above {mn} words (do not shorten by more than 8%).
@@ -873,34 +951,104 @@ def place(body, marker, block, anchor_re, after):
     return body[:i] + block + body[i:]
 
 
-def header_image(query, alt):
+def _digits_or_claims(t):
+    return bool(re.search(r"[\d$%]", t)) or any(b in t.lower() for b in BANNED + VOICE_BANNED)
+
+
+def plan_visuals(art, body, pick):
+    """Validated visual plan: library types only, at most MAX_VISUALS, none for comparison posts.
+    Each entry: {type, caption, alt}. Captions with numbers or claims fall back to a plain description."""
+    if not V or pick.get("template") == "comparison":
+        return []
+    raw = {v.get("type"): v for v in (art.get("visuals") or []) if isinstance(v, dict)}
+    order = [t for t in VISUAL_MARK.findall(body) if t in V.LIBRARY]
+    order += [t for t in raw if t in V.LIBRARY and t not in order]
+    plan = []
+    for t in dict.fromkeys(order):
+        if len(plan) >= MAX_VISUALS:
+            break
+        v, (_, ttl, default_alt) = raw.get(t, {}), V.LIBRARY[t]
+        cap = " ".join(str(v.get("caption", "")).split())
+        if not 15 <= len(cap) <= 220 or _digits_or_claims(cap):
+            cap = "%s on synthetic candles, labelled to show how the pattern is read." % ttl
+        alt = " ".join(str(v.get("alt_text", "")).split())
+        if len(alt.split()) < 5 or len(alt) > 160 or _digits_or_claims(alt):
+            alt = default_alt
+        plan.append({"type": t, "caption": cap.rstrip(".") + ". Illustration, not real market data.", "alt": alt})
+    return plan
+
+
+def make_images(plan, title, cluster_name, blog_name, slug):
+    """Render the featured image and every planned diagram. Returns ([(name, bytes, w, h)], meta). Never raises."""
+    meta = {"featured": None, "visuals": {}}
+    if not V:
+        return [], meta
+    files = []
     try:
-        key = os.environ.get("UNSPLASH_ACCESS_KEY")
-        if key:
-            r = requests.get("https://api.unsplash.com/search/photos", timeout=15,
-                             params={"query": query, "per_page": 1, "orientation": "landscape"},
-                             headers={"Authorization": "Client-ID " + key})
-            r.raise_for_status()
-            p = r.json()["results"][0]
-            u = p["user"]
-            return ('<figure style="margin:0 0 20px"><img src="%s" alt="%s" style="width:100%%;height:auto"/>'
-                    '<figcaption style="font-size:12px">Photo by <a href="%s?utm_source=blog&amp;utm_medium=referral" rel="nofollow">%s</a> on '
-                    '<a href="https://unsplash.com/?utm_source=blog&amp;utm_medium=referral" rel="nofollow">Unsplash</a></figcaption></figure>'
-                    % (p["urls"]["regular"], htmlmod.escape(alt, True), u["links"]["html"], htmlmod.escape(u["name"])))
-        key = os.environ.get("PEXELS_API_KEY")
-        if key:
-            r = requests.get("https://api.pexels.com/v1/search", timeout=15,
-                             params={"query": query, "per_page": 1, "orientation": "landscape"},
-                             headers={"Authorization": key})
-            r.raise_for_status()
-            p = r.json()["photos"][0]
-            return ('<figure style="margin:0 0 20px"><img src="%s" alt="%s" style="width:100%%;height:auto"/>'
-                    '<figcaption style="font-size:12px">Photo by <a href="%s" rel="nofollow">%s</a> on '
-                    '<a href="https://www.pexels.com" rel="nofollow">Pexels</a></figcaption></figure>'
-                    % (p["src"]["large"], htmlmod.escape(alt, True), p["photographer_url"], htmlmod.escape(p["photographer"])))
+        b, w, h = V.render_featured(title, cluster_name, blog_name)
+        name = "%s-featured.webp" % slug
+        files.append((name, b, w, h))
+        meta["featured"] = {"name": name, "w": w, "h": h}
+        for p in plan:
+            b, w, h = V.render_visual(p["type"])
+            name = V.LIBRARY[p["type"]][0] + ".webp"
+            files.append((name, b, w, h))
+            meta["visuals"][p["type"]] = {"name": name, "w": w, "h": h}
     except Exception as e:
-        print("Header image skipped:", str(e)[:100])
-    return ""
+        print("WARNING: image rendering failed, saving the draft without images:", str(e)[:120])
+        return [], {"featured": None, "visuals": {}}
+    return files, meta
+
+
+def attach_urls(meta, urls):
+    """meta + {name: url} -> imgs with urls filled in (None when hosting failed)."""
+    if not urls:
+        return None
+    imgs = {"featured": None, "visuals": {}}
+    if meta["featured"]:
+        imgs["featured"] = dict(meta["featured"], url=urls[meta["featured"]["name"]])
+    for t, i in meta["visuals"].items():
+        imgs["visuals"][t] = dict(i, url=urls[i["name"]])
+    return imgs
+
+
+def apply_visuals(body, plan, imgs):
+    """Replace <!--VISUAL:type--> markers with figures (or remove them when there is no image)."""
+    figs = {}
+    for p in plan:
+        i = (imgs or {}).get("visuals", {}).get(p["type"])
+        if i:
+            figs[p["type"]] = V.figure_html(i["url"], p["alt"], i["w"], i["h"], p["caption"])
+    placed = set()
+
+    def sub(m):
+        t = m.group(1)
+        if t in figs and t not in placed:
+            placed.add(t)
+            return figs[t]
+        return ""
+    body = VISUAL_MARK.sub(sub, body)
+    for t, fig in figs.items():          # planned but no marker: put it after the first paragraph under a matching heading
+        if t in placed:
+            continue
+        for h in re.finditer(r"<h[23][^>]*>(.*?)</h[23]>", body, re.S | re.I):
+            if t in V.patterns_in(text_of(h.group(1))):
+                q = body.find("</p>", h.end())
+                if q != -1:
+                    body = body[:q + 4] + fig + body[q + 4:]
+                    break
+    return body
+
+
+def apply_screenshots(body):
+    """<!--SCREENSHOT:desc--> markers become invisible HTML comments for the owner; also returns the list."""
+    shots = []
+
+    def sub(m):
+        d = " ".join(m.group(1).split()).replace("--", "-").replace(">", "")
+        shots.append(d)
+        return "<!-- SCREENSHOT HERE: %s -->" % d
+    return SHOT_MARK.sub(sub, body), shots
 
 
 NOTE_LINE = "<p><b>[Add your own view here, 2 to 3 lines, then delete this line]</b></p>"
@@ -972,16 +1120,21 @@ def author_block():
     return "<hr/><p><b>%s</b></p><p>%s</p>" % (htmlmod.escape(AUTHOR_NAME), htmlmod.escape(AUTHOR_BIO))
 
 
-def build_post(best, pick, cluster):
+def build_post(best, pick, cluster, plan=None, imgs=None, img_note=""):
     art, body, fails, score = best["art"], clean_body(best["body"]), best["fails"], best["score"]
     body = re.sub(r"<p[^>]*>\s*(?:<[^>]+>\s*)*\[Add your own view[^\]]*\].*?</p>", "", body, flags=re.S | re.I)   # exactly one owner line, ours
     numbers = audit_numbers(body)
     sym, cal, why = plan_widgets(art, pick)
+    plan = plan_visuals(art, body, pick) if plan is None else plan
+    body = apply_visuals(body, plan, imgs) if V else VISUAL_MARK.sub("", body)
+    body, shots = apply_screenshots(body)
     aff = re.findall(r"\[AFFILIATE:[^\]]+\]", body)
     broker_claim = bool(BROKER_CLAIM.search(art["title"] + " " + text_of(body)))
 
     # Top group, right after the Quick answer: affiliate disclosure (only if placeholders), owner line, chart.
-    group = (AFFILIATE_DISCLOSURE if (aff or broker_claim) else "") + NOTE_LINE + (tv_chart(sym, True) if sym else "")
+    feat = imgs.get("featured") if imgs else None
+    feat_html = V.figure_html(feat["url"], "%s: %s" % (art["title"], cluster["name"]), feat["w"], feat["h"], "", featured=True) if feat else ""
+    group = feat_html + (AFFILIATE_DISCLOSURE if (aff or broker_claim) else "") + NOTE_LINE + (tv_chart(sym, True) if sym else "")
     m = re.search(r"<p[^>]*>\s*(?:<[^>]+>\s*)*Quick answer.*?</p>", body, re.S | re.I)
     if m:
         body = body[:m.end()] + group + body[m.end():]
@@ -991,7 +1144,6 @@ def build_post(best, pick, cluster):
     if cal:
         body = place(body, "<!--CALENDAR-->", tv_calendar(cal, first=not sym), r"<h2[^>]*>\s*(FAQ|Frequently)", False)
     body = "<p><em>Last updated: %s</em></p>" % date.today().strftime("%B %Y") + body
-    img = header_image(art.get("image_query", "trading charts"), art.get("image_alt", art["title"]))
 
     clean = lambda s: " ".join(str(s).split()).replace("--", "-")
     slug = re.sub(r"[^a-z0-9-]+", "-", art.get("slug", "").lower()).strip("-")
@@ -1004,10 +1156,15 @@ def build_post(best, pick, cluster):
     lines = ["META: " + clean(art["meta_description"]), "SLUG: " + slug, "PRIMARY KEYWORD: " + clean(pick["primary_keyword"]),
              "SECONDARY KEYWORDS: " + clean(", ".join(pick.get("secondary_keywords", []))), "TEMPLATE: %s" % pick.get("template"),
              "WIDGETS: chart=%s calendar=%s (%s)" % (sym or "none", ("high-importance " + "/".join(cal)) if cal else "none", clean(why)),
+             "IMAGES: " + (("featured + %d diagram(s): %s" % (len(imgs["visuals"]), ", ".join([imgs["featured"]["name"]] + [i["name"] for i in imgs["visuals"].values()])))
+                           if imgs else "none (%s)" % (clean(img_note) or "not generated")),
              "SEO SCORE: %d%s" % (score, (" (failed checks: %s)" % clean("; ".join(fails))) if fails else ""),
              "NUMBERS TO CHECK: " + (clean(" | ".join(numbers)) or "none found"),
              "CLAIMS TO VERIFY: " + (clean(" | ".join(claims)) or "none listed"),
              "YOUR NOTE (answer in 2-3 lines, replace the line in the post): 1) %s 2) %s 3) %s" % tuple(qs)]
+    if shots:
+        lines.append("SCREENSHOTS TO ADD (take these yourself; look for the SCREENSHOT HERE comments in the post): "
+                     + " | ".join("%d) %s" % (i + 1, clean(s)) for i, s in enumerate(shots)))
     if aff:
         lines.append("AFFILIATE PLACEHOLDERS TO REPLACE OR DELETE (delete the disclosure line if none stay): " + clean(" | ".join(aff)))
     if broker_claim:
@@ -1015,7 +1172,7 @@ def build_post(best, pick, cluster):
     comment = "<!--\n" + "\n".join(lines) + "\n-->\n"
 
     labels = clean_labels(cluster["name"], art.get("labels", []), needs_review)
-    return comment + img + body + DISCLAIMER + author_block() + newsletter_inline(), labels, needs_review
+    return comment + body + DISCLAIMER + author_block() + newsletter_inline(), labels, needs_review
 
 
 RUNS_HEADER = ["date", "content_type", "cluster", "primary_keyword", "title", "word_count", "seo_score",
@@ -1056,7 +1213,9 @@ def main():
 
     existing = get_existing(blogger, blog_id)
     print("Existing live posts:", len(existing))
-    blog_url = blogger.blogs().get(blogId=blog_id, fields="url").execute()["url"]
+    blog = blogger.blogs().get(blogId=blog_id, fields="url,name").execute()
+    blog_url = blog["url"]
+    blog_name = blog.get("name") or urlparse(blog_url).netloc
 
     freq = {}
     for p in existing:
@@ -1084,7 +1243,23 @@ def main():
         print("SKIPPED today: every candidate was too similar to an existing post. Nothing saved.")
         return
 
-    body, post_labels, needs_review = build_post(best, pick, cluster)
+    # Images: render, host through jsDelivr, verify every URL. Any failure means a draft without images, never a blocked run.
+    art = best["art"]
+    plan = plan_visuals(art, clean_body(best["body"]), pick)
+    slug_ = re.sub(r"[^a-z0-9-]+", "-", art.get("slug", "").lower()).strip("-")[:50] or re.sub(r"[^a-z0-9]+", "-", art["title"].lower()).strip("-")[:50]
+    files, meta = make_images(plan, art["title"], cluster["name"], blog_name, slug_)
+    imgs, img_note = None, "no images rendered"
+    if files and DRY_RUN:
+        img_note = "dry run: %d image(s) rendered, %d KB total, not hosted" % (len(files), sum(len(f[1]) for f in files) // 1024)
+    elif files:
+        urls, err = V.host_images(files, IMAGE_REPO)
+        imgs = attach_urls(meta, urls)
+        img_note = err or ""
+        if err:
+            print("WARNING: image hosting failed, saving the draft without images:", err)
+    print("VISUALS: featured=%s diagrams=%s %s" % (bool(meta["featured"]), [p["type"] for p in plan], ("(" + img_note + ")") if img_note else ""))
+
+    body, post_labels, needs_review = build_post(best, pick, cluster, plan, imgs, img_note)
     title = best["art"]["title"]
     aff_slots = len(re.findall(r"\[AFFILIATE:[^\]]+\]", best["body"]))
     words_n = len(text_of(best["body"]).split())
