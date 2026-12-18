@@ -5,3 +5,7 @@ After you publish a draft, add one natural link to it in each post below (edit b
 ## How to Choose Trading Platforms and Tools: A Complete Guide (2026-12-18)
 Draft slug: `how-to-choose-trading-platforms-and-tools`. Suggested anchor text: "how to choose trading platforms and tools"
 - [Foundations of Trading: Beginner Tips and Techniques](https://faheemjamal.blogspot.com/2024/06/foundations-of-trading-beginner-tips.html)
+
+## Best Risk Management Indicator TradingView: Tools Compared (2026-12-18)
+Draft slug: `best-risk-management-indicator-tradingview`. Suggested anchor text: "best risk management indicator tradingview"
+- no closely related older posts found
