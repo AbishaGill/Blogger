@@ -9,3 +9,7 @@ Draft slug: `how-to-choose-trading-platforms-and-tools`. Suggested anchor text: 
 ## Best Risk Management Indicator TradingView: Tools Compared (2026-12-18)
 Draft slug: `best-risk-management-indicator-tradingview`. Suggested anchor text: "best risk management indicator tradingview"
 - no closely related older posts found
+
+## What Are Major Forex Pairs and How They Work (2026-12-19)
+Draft slug: `what-are-major-forex-pairs`. Suggested anchor text: "what are major forex pairs"
+- no closely related older posts found
