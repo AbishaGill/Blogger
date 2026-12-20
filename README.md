@@ -18,9 +18,9 @@ Each post uses one template: comparison/best-of, how-to, explainer, weekly previ
 - Comparison: a criteria table, pros, cons and "who should not choose it" per option, and a verdict. No prices or plan limits (the reader is told to check the official site); every feature claim is listed under CLAIMS TO VERIFY in the top comment.
 - How-to and explainer: a worked example labelled "Hypothetical example:".
 - Every post: intro (keyword once), a 2-3 sentence **Quick answer** paragraph (no "Key takeaways" heading), natural headings (exact keyword in at most 2), FAQ with 4 questions.
-- The writer never claims first-person testing or experience. Your own view goes in the single `[Add your own view here ...]` line; the top comment has 3 questions to answer.
+- The writer never claims first-person testing or experience. The top comment has 3 optional questions if you want to add your own view.
 - A second pass as a strict senior editor rewrites weak paragraphs and cuts padding; it is kept only if every check still passes.
-- Exactly one risk disclaimer at the end (added by code). One affiliate disclosure near the top, only when `[AFFILIATE: ...]` placeholders exist; each placeholder sits on its own line.
+- Exactly one risk disclaimer at the end (added by code).
 - Labels: the cluster name plus up to 3 topical labels. Tickers, symbols and exchange names are filtered out.
 
 ## Widgets only when they help
@@ -57,21 +57,19 @@ The same code runs locally with `python add_visuals.py "Exact draft title" --app
 In code: `add_visuals_to_existing_draft(title)`.
 
 ## Quality gate
-Code checks title length and naturalness, meta length, keyword in the intro, headings, Quick answer, 5-7 H2, intro under 80 words, 4 FAQ, 3-5 internal links (cluster pillar required, no vague anchors like "click here"), 1400-2200 words (1000-1800 for the weekly preview), 1-2 affiliate placeholders on their own lines, banned phrases (including filler such as "delve", "landscape", "unlock", "ultimate guide"; "leverage" is only banned as a verb), first-person experience claims, and template rules (comparison table, verdict, no prices). "Best/top broker" wording is allowed only with the affiliate disclosure line, which code adds and flags in the top comment.
+Code checks title length and naturalness, meta length, keyword in the intro, headings, Quick answer, 5-7 H2, intro under 80 words, 4 FAQ, 3-5 internal links (cluster pillar required, no vague anchors like "click here"), 1400-2200 words (1000-1800 for the weekly preview), banned phrases (including filler such as "delve", "landscape", "unlock", "ultimate guide"; "leverage" is only banned as a verb), first-person experience claims, and template rules (comparison table, verdict, no prices). "Best/top broker" wording is flagged in the top comment so you can rewrite or verify it.
 Every link is checked (HTTP 200, external only from an authority allowlist). A second Gemini pass scores the draft; up to 2 rewrites.
 Below 80 or any failed check: the draft is still saved with the label `needs-review`.
 The run stops with a clear message if `AUTHOR_NAME` in `main.py` is still "Your Name".
 
 ## 10-minute daily routine
 1. Blogger > Posts > Drafts > open the draft. **Edit in HTML view only** (pencil icon, top-left of the toolbar). Compose view can strip the TradingView scripts.
-2. Read the first HTML comment: META, SLUG, WIDGETS, SEO SCORE, failed checks, NUMBERS TO CHECK, CLAIMS TO VERIFY and YOUR NOTE (3 questions).
+2. Read the first HTML comment: META, SLUG, WIDGETS, SEO SCORE, failed checks, NUMBERS TO CHECK, CLAIMS TO VERIFY and OWNER QUESTIONS (optional).
 3. Click Preview: check the chart and economic calendar load (if the post has them).
-3b. Replace each `[AFFILIATE: product type]` line with your real affiliate link, or delete it. If none stay, delete the affiliate disclosure line near the top. Never publish a leftover placeholder.
-4. Replace the bold line `[Add your own view here ...]` with 2-3 lines answering the questions in the comment. Only write what is true.
-5. Verify or delete every number in NUMBERS TO CHECK, and check each item in CLAIMS TO VERIFY on the official site. Check the links.
-6. Post settings: paste META into Search description, SLUG into Permalink (custom). Delete the comment.
-7. If labelled `needs-review`, read it more carefully, then remove that label.
-8. Publish.
+4. Verify or delete every number in NUMBERS TO CHECK, and check each item in CLAIMS TO VERIFY on the official site. Check the links.
+5. Post settings: paste META into Search description, SLUG into Permalink (custom). Delete the comment.
+6. If labelled `needs-review`, read it more carefully, then remove that label.
+7. Publish.
 Set AUTHOR_NAME (real name) and AUTHOR_BIO (one true sentence) at the top of `main.py` once.
 
 ## Options
@@ -96,8 +94,7 @@ Emails go into a Google Sheet through a free Apps Script web app. Nothing is sen
    After editing the script, deploy a **new version** of the web app or the old code keeps running.
 
 ## Files the bot writes
-- `runs.csv`: date, content_type, cluster, primary_keyword, title, word_count, seo_score, affiliate_slots, topic_score, score_breakdown, max_similarity.
-- `LINKS-TO-ADD.md`: for each new draft, older posts that should link to it. Add those links by hand; published posts are never edited automatically.
+- `runs.csv`: date, content_type, cluster, primary_keyword, title, word_count, seo_score, topic_score, score_breakdown, max_similarity.
 - `REFRESH.md` (Mondays, only with `USE_GSC=true` and the Search Console scope): pages at positions 8-30 and pages with high impressions but low CTR, with suggested title and meta.
 - `revenue.csv`: empty template (date, url, clicks, impressions, adsense_earnings). Fill it in by hand each week.
 - `symbols.json`: verified TradingView symbols (see above).

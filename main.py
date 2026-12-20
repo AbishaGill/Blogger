@@ -46,8 +46,6 @@ CHECKLIST_URL = "/p/trading-checklist.html"
 PRIVACY_URL = "/p/privacy-policy.html"
 DISCLAIMER = ("<p><em>Disclaimer: this content is educational and is not financial advice. "
               "Trading involves risk of loss.</em></p>")
-AFFILIATE_DISCLOSURE = ("<p><em>Affiliate disclosure: some links on this page may be affiliate links. "
-                        "I may earn a commission at no extra cost to you.</em></p>")
 MIN_WORDS, MAX_WORDS, PASS_SCORE = 1400, 2200, 80
 TIMELY_MIN, TIMELY_MAX = 1000, 1800
 # Topic score = weighted sum of 0-10 sub-scores (weights add up to 100).
@@ -277,7 +275,7 @@ def choose_type(today=None):
 
 TYPE_HINT = {
     "evergreen": "evergreen how-to or explainer posts that answer one beginner or intermediate question",
-    "comparison": "comparison or tool posts (X vs Y, which tool or approach fits which trader) where an affiliate recommendation fits naturally",
+    "comparison": "comparison or tool posts (X vs Y, which tool or approach fits which trader)",
 }
 
 
@@ -285,7 +283,7 @@ def strategist(cluster, ctype, pillar_exists, auto, gsc_q, titles, used, rejecte
     mode = ("Write supporting posts for this cluster (the pillar already exists)." if pillar_exists else
             "The cluster PILLAR is missing: all 5 candidates must be broad pillar-style guides for: " + cluster["pillar_topic"])
     out = parse(ask(f"""Act as a senior SEO strategist with 15 years of experience running a trading education blog
-monetized with AdSense (affiliate offers later). Cluster: {cluster['name']}. {mode}
+monetized with AdSense. Cluster: {cluster['name']}. {mode}
 Content type wanted this time: {TYPE_HINT[ctype]}.
 Real search phrases (Google autocomplete): {json.dumps(auto)}
 Search Console queries ranking at positions 8-30 that no post targets (prefer these): {json.dumps(gsc_q)}
@@ -296,7 +294,7 @@ Return a JSON list of exactly 5 candidates. Each has keys:
 primary_keyword (4+ words, a real searchable phrase), secondary_keywords (5-8 strings), search_intent,
 why_winnable, difficulty ("low"|"medium"|"high"), cannibalization_risk ("low"|"medium"|"high"), cluster,
 winnability (0-10, long-tail and low competition = high), intent_match (0-10, clear intent a page can satisfy),
-monetization_score (0-10, high-value finance topic or a tool/platform where an affiliate fits), freshness (0-10, evergreen=5, current interest higher).
+monetization_score (0-10, high-value finance topic with strong advertiser demand), freshness (0-10, evergreen=5, current interest higher).
 Educational topics only, no signals."""))
     return out if isinstance(out, list) else out.get("candidates", [])
 
@@ -432,8 +430,7 @@ TEMPLATES = {
  End with a short 'where to start' H2 before the FAQ.""",
     "weekly preview": """TEMPLATE: weekly market preview. Qualitative only: how to prepare for the week, which regular event types (central bank decisions, inflation, jobs data,
  market sessions) tend to move markets and how to read the calendar widget. NO price targets, NO price levels, NO predictions, NO signals,
- NO claimed specific events or dates; tell the reader to check the live calendar. Title like 'Weekly Forex Market Preview: Week of {week}'.
- 0-2 affiliate placeholders are fine.""",
+ NO claimed specific events or dates; tell the reader to check the live calendar. Title like 'Weekly Forex Market Preview: Week of {week}'.""",
 }
 
 PATTERN_BLOCK = """PATTERN POSTS: explain at most 4 chart patterns (each gets one diagram). Give each pattern its own <h3> (under an H2 for reversal or continuation patterns).
@@ -465,7 +462,6 @@ Previous draft html: {prior['html']}
     if is_pattern_post(pick) and tpl != "comparison":
         tpl_text += "\n" + PATTERN_BLOCK
     vtypes = list(V.LIBRARY) if V else []
-    aff_rule = ("0 to 2" if ctype == "timely" else "1 or 2")
     return parse(ask(models=WRITER_MODELS, prompt=f"""You are a senior finance writer with 12+ years of experience writing for retail investors, and an SEO professional.
 Write one educational blog article for primary keyword: "{pick['primary_keyword']}".
 Secondary keywords: {json.dumps(pick.get('secondary_keywords', []))}. Search intent: {pick.get('search_intent', '')}. Cluster: {cluster['name']}.
@@ -490,9 +486,6 @@ game-changer, unlock, navigate the complexities, whether you are a beginner or a
 NEVER claim first-person testing or experience (no 'I tested', 'I used', 'in my experience', 'we found'): the owner adds their own view separately.
 Do not state prices, fees or plan limits for any product. Only mention well-documented features. No invented anecdotes.
 Length: about {mn + 300} words ({mn} minimum, {mx} maximum); each H2 needs 150-250 words of substance.
-
-AFFILIATE PLACEHOLDERS: write {aff_rule} placeholders in the body (not in the intro, the Quick answer or the FAQ), each as its OWN short paragraph, a separate
-sentence, for example <p>Tool I would start with: [AFFILIATE: charting platform]</p>. Never put a placeholder inside another sentence, and never invent a URL, brand, price or claim.
 
 VISUALS: no section may run longer than about 250 words without a table, a list or a visual; one idea per section. Diagrams are drawn by code from this library:
 {vtypes}. Return up to {MAX_VISUALS} in the JSON key visuals and put the marker <!--VISUAL:type--> on its own line right after the paragraph in the section it
@@ -675,14 +668,6 @@ def rule_checks(art, body, pick, internal, n_cands=3, pillar_url=None):
         fails.append("missing the 'Quick answer:' paragraph right after the intro")
     elif not 2 <= sentence_count(re.sub(r"^quick answer:?\s*", "", qa[0], flags=re.I)) <= 3:
         fails.append("Quick answer must be 2 to 3 sentences")
-    aff = re.findall(r"\[AFFILIATE:[^\]]+\]", body)
-    if not (0 if timely else 1) <= len(aff) <= 2:
-        fails.append("need %s [AFFILIATE: product type] placeholders, found %d" % ("0 to 2" if timely else "1 or 2", len(aff)))
-    for p in re.findall(r"<p[^>]*>(.*?)</p>", body, flags=re.S | re.I):
-        t = " ".join(text_of(p).split())
-        if "[AFFILIATE:" in t and not (len(t.split()) <= 12 and t.endswith("]")):
-            fails.append("each [AFFILIATE: ...] placeholder must be its own short paragraph (lead-in, then the placeholder), not inside a sentence")
-            break
     faq = re.split(r"<h2[^>]*>\s*(?:FAQ|Frequently)", body, flags=re.I)
     if len(faq) < 2 or len(re.findall(r"<h3", faq[-1], re.I)) != 4:
         fails.append("FAQ must have exactly 4 H3 questions")
@@ -792,7 +777,7 @@ def polish(body, art, pick):
 "{pick['primary_keyword']}" by editing, not by starting over:
 - rewrite weak, vague or generic paragraphs with specific nouns and a clear point of view; vary sentence length;
 - cut padding, repeated points and filler; fix awkward or stuffed headings (exact keyword in at most 2 headings);
-- KEEP exactly: every <a> link and its URL, every <!--VISUAL:...--> and <!--SCREENSHOT:...--> marker in place, every [AFFILIATE: ...] placeholder as its own short paragraph, the intro (under 80 words), the
+- KEEP exactly: every <a> link and its URL, every <!--VISUAL:...--> and <!--SCREENSHOT:...--> marker in place, the intro (under 80 words), the
   'Quick answer:' paragraph (2-3 sentences), the FAQ with exactly 4 <h3>, the number of H2 (5-7), tables, and the 'Hypothetical example' label if present;
 - do NOT add facts, numbers, prices, dates, product claims, first-person experience, a disclaimer, or any of these phrases: {BANNED + VOICE_BANNED};
 - stay at or above {mn} words (do not shorten by more than 8%).
@@ -821,11 +806,13 @@ DISCLAIMER_P = re.compile(r"disclaimer|not (?:be )?(?:construed as )?(?:financia
 
 
 def clean_body(body):
-    """Drop chart/calendar markers and any disclaimer paragraph the model wrote (the system adds exactly one)."""
+    """Drop chart/calendar markers, any affiliate line, and any disclaimer paragraph the model wrote (the system adds exactly one)."""
     body = re.sub(r"<!--\s*(?:CHART|CALENDAR)\s*-->", "", body)
 
     def drop(m):
         t = " ".join(text_of(m.group(0)).split())
+        if "[AFFILIATE" in t.upper() or t.lower().startswith("affiliate disclosure"):
+            return ""                                   # no affiliate lines, ever
         return "" if len(t.split()) < 70 and DISCLAIMER_P.search(t) else m.group(0)
     return re.sub(r"<p[^>]*>.*?</p>", drop, body, flags=re.S | re.I)
 
@@ -1051,8 +1038,6 @@ def apply_screenshots(body):
     return SHOT_MARK.sub(sub, body), shots
 
 
-NOTE_LINE = "<p><b>[Add your own view here, 2 to 3 lines, then delete this line]</b></p>"
-
 # Widgets only when they help. The model proposes a plan; code validates it against the verified symbol list and the post topic.
 INSTRUMENTS = [
     (r"\beur\s*/?\s*usd\b|\beuro dollar\b", "FX:EURUSD"), (r"\bgbp\s*/?\s*usd\b|\bpound dollar\b", "FX:GBPUSD"),
@@ -1122,19 +1107,17 @@ def author_block():
 
 def build_post(best, pick, cluster, plan=None, imgs=None, img_note=""):
     art, body, fails, score = best["art"], clean_body(best["body"]), best["fails"], best["score"]
-    body = re.sub(r"<p[^>]*>\s*(?:<[^>]+>\s*)*\[Add your own view[^\]]*\].*?</p>", "", body, flags=re.S | re.I)   # exactly one owner line, ours
     numbers = audit_numbers(body)
     sym, cal, why = plan_widgets(art, pick)
     plan = plan_visuals(art, body, pick) if plan is None else plan
     body = apply_visuals(body, plan, imgs) if V else VISUAL_MARK.sub("", body)
     body, shots = apply_screenshots(body)
-    aff = re.findall(r"\[AFFILIATE:[^\]]+\]", body)
     broker_claim = bool(BROKER_CLAIM.search(art["title"] + " " + text_of(body)))
 
-    # Top group, right after the Quick answer: affiliate disclosure (only if placeholders), owner line, chart.
+    # Top group, right after the Quick answer: featured image, chart.
     feat = imgs.get("featured") if imgs else None
     feat_html = V.figure_html(feat["url"], "%s: %s" % (art["title"], cluster["name"]), feat["w"], feat["h"], "", featured=True) if feat else ""
-    group = feat_html + (AFFILIATE_DISCLOSURE if (aff or broker_claim) else "") + NOTE_LINE + (tv_chart(sym, True) if sym else "")
+    group = feat_html + (tv_chart(sym, True) if sym else "")
     m = re.search(r"<p[^>]*>\s*(?:<[^>]+>\s*)*Quick answer.*?</p>", body, re.S | re.I)
     if m:
         body = body[:m.end()] + group + body[m.end():]
@@ -1161,14 +1144,12 @@ def build_post(best, pick, cluster, plan=None, imgs=None, img_note=""):
              "SEO SCORE: %d%s" % (score, (" (failed checks: %s)" % clean("; ".join(fails))) if fails else ""),
              "NUMBERS TO CHECK: " + (clean(" | ".join(numbers)) or "none found"),
              "CLAIMS TO VERIFY: " + (clean(" | ".join(claims)) or "none listed"),
-             "YOUR NOTE (answer in 2-3 lines, replace the line in the post): 1) %s 2) %s 3) %s" % tuple(qs)]
+             "OWNER QUESTIONS (optional, add your own view if you want): 1) %s 2) %s 3) %s" % tuple(qs)]
     if shots:
         lines.append("SCREENSHOTS TO ADD (take these yourself; look for the SCREENSHOT HERE comments in the post): "
                      + " | ".join("%d) %s" % (i + 1, clean(s)) for i, s in enumerate(shots)))
-    if aff:
-        lines.append("AFFILIATE PLACEHOLDERS TO REPLACE OR DELETE (delete the disclosure line if none stay): " + clean(" | ".join(aff)))
     if broker_claim:
-        lines.append("BROKER CLAIM FOUND (best/top broker wording): disclosure line added, rewrite the claim or verify it")
+        lines.append("BROKER CLAIM FOUND (best/top broker wording): rewrite the claim or verify it")
     comment = "<!--\n" + "\n".join(lines) + "\n-->\n"
 
     labels = clean_labels(cluster["name"], art.get("labels", []), needs_review)
@@ -1176,24 +1157,7 @@ def build_post(best, pick, cluster, plan=None, imgs=None, img_note=""):
 
 
 RUNS_HEADER = ["date", "content_type", "cluster", "primary_keyword", "title", "word_count", "seo_score",
-               "affiliate_slots", "topic_score", "score_breakdown", "max_similarity"]
-
-
-def write_links_to_add(title, slug, pick, existing, pillar_url):
-    """LINKS-TO-ADD.md: older posts that should link to the new one. Published posts are never edited automatically."""
-    q = pick["primary_keyword"] + " " + title
-    rel = sorted((p for p in existing if is_trading(p)), key=lambda p: -overlap(q, p["title"] + " " + " ".join(p["labels"])))[:5]
-    rel = [p for p in rel if overlap(q, p["title"] + " " + " ".join(p["labels"])) > 0.03 or p["url"] == pillar_url]
-    new = not os.path.exists("LINKS-TO-ADD.md")
-    with open("LINKS-TO-ADD.md", "a", encoding="utf-8") as f:
-        if new:
-            f.write("# Older posts that should link to each new draft\n\nAfter you publish a draft, add one natural link to it "
-                    "in each post below (edit by hand in Blogger, HTML view). Nothing here is edited automatically.\n")
-        f.write("\n## %s (%s)\nDraft slug: `%s`. Suggested anchor text: \"%s\"\n" % (title, date.today(), slug, pick["primary_keyword"]))
-        for p in rel:
-            f.write("- [%s](%s)\n" % (p["title"], p["url"]))
-        if not rel:
-            f.write("- no closely related older posts found\n")
+               "topic_score", "score_breakdown", "max_similarity"]
 
 
 def check_author():
@@ -1261,7 +1225,6 @@ def main():
 
     body, post_labels, needs_review = build_post(best, pick, cluster, plan, imgs, img_note)
     title = best["art"]["title"]
-    aff_slots = len(re.findall(r"\[AFFILIATE:[^\]]+\]", best["body"]))
     words_n = len(text_of(best["body"]).split())
     print("RESULT: title=%r seo_score=%d needs_review=%s failed_checks=%s" % (
         title, best["score"], needs_review, best["fails"] or "none"))
@@ -1280,9 +1243,8 @@ def main():
         if new_file:
             w.writerow(RUNS_HEADER)
         w.writerow([date.today().isoformat(), ctype, cluster["name"], pick["primary_keyword"], title, words_n,
-                    best["score"], aff_slots, pick.get("topic_score"), json.dumps(pick.get("breakdown", {})), round(sim, 2)])
+                    best["score"], pick.get("topic_score"), json.dumps(pick.get("breakdown", {})), round(sim, 2)])
     slug = re.sub(r"[^a-z0-9-]+", "-", best["art"].get("slug", "").lower()).strip("-")
-    write_links_to_add(title, slug, pick, existing, pillar_url)
     print("Draft saved:", title)
 
 

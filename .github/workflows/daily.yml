@@ -35,7 +35,6 @@ jobs:
           git add used.json
           git add REFRESH.md || true
           git add runs.csv || true
-          git add LINKS-TO-ADD.md || true
           git commit -m "update topics" || echo "nothing to commit"
           git pull --rebase -q
           git push
