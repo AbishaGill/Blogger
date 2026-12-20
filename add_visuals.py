@@ -115,6 +115,7 @@ def add_visuals_to_existing_draft(title, creds=None, apply=False, backup_name=No
     if already:
         raise SystemExit("This draft already contains images from this tool: %s" % [i[2] for i in already])
     print("Draft id %s | patterns found: %s | images planned: %s" % (pid, seen, [i[2] for i in items]))
+    print("Headings in this draft:", [re.sub(r"<[^>]+>", "", h).strip() for h in re.findall(r"<h[23][^>]*>(.*?)</h[23]>", content, re.S | re.I)])
     preview = "https://www.blogger.com/blog/post/edit/preview/%s/%s" % (BLOG_ID, pid)
     if not apply:
         return {"post_id": pid, "planned": [i[2] for i in items], "applied": False, "preview": preview}
