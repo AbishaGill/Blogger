@@ -431,9 +431,15 @@ TEMPLATES = {
  common mistakes; a short routine or checklist the reader can copy; FAQ.""",
     "explainer": """TEMPLATE: explainer post. Sections: a plain definition; how it works step by step; where traders actually meet it; common misunderstandings;
  limits and risks; a short hypothetical illustration labelled 'Hypothetical example:'; FAQ.""",
-    "pillar guide": """TEMPLATE: pillar guide for the cluster. Broad and well organised: one H2 per major sub-topic, each section useful on its own and written so it points
- to a deeper supporting post where one exists (use the internal links list). Include one <table> or numbered process that summarises the whole topic.
- End with a short 'where to start' H2 before the FAQ.""",
+    "pillar guide": """TEMPLATE: pillar guide for the cluster. The outline is FIXED, do not add, split or rename the roles of sections. Write EXACTLY 6 <h2> sections
+ before the FAQ, in this order, and nothing else:
+ H2 #1 definition: what it is, in plain words.
+ H2 #2, #3, #4 the three core sections (the three most important sub-topics, each useful on its own and pointing to a deeper supporting post from the
+   internal links list where one exists).
+ H2 #5 common mistakes.
+ H2 #6 next steps: where to start (a short routine or checklist).
+ The FAQ is the 7th and last <h2>. That makes 7 <h2> in total. Use <h3> for any further structure inside a section. Include one <table> or numbered
+ process that summarises the topic, inside one of the core sections.""",
     "weekly preview": """TEMPLATE: weekly market preview. Qualitative only: how to prepare for the week, which regular event types (central bank decisions, inflation, jobs data,
  market sessions) tend to move markets and how to read the calendar widget. NO price targets, NO price levels, NO predictions, NO signals,
  NO claimed specific events or dates; tell the reader to check the live calendar. Title like 'Weekly Forex Market Preview: Week of {week}'.""",
@@ -468,6 +474,8 @@ Previous draft html: {prior['html']}
     if is_pattern_post(pick) and tpl != "comparison":
         tpl_text += "\n" + PATTERN_BLOCK
     vtypes = list(V.LIBRARY) if V else []
+    h2_rule = ("Exactly 7 <h2> in total: the 6 fixed sections above plus the FAQ." if tpl == "pillar guide"
+               else "5 to 7 <h2> in total including the FAQ.")
     return parse(ask(models=WRITER_MODELS, prompt=f"""You are a senior finance writer with 12+ years of experience writing for retail investors, and an SEO professional.
 Write one educational blog article for primary keyword: "{pick['primary_keyword']}".
 Secondary keywords: {json.dumps(pick.get('secondary_keywords', []))}. Search intent: {pick.get('search_intent', '')}. Cluster: {cluster['name']}.
@@ -475,9 +483,9 @@ Secondary keywords: {json.dumps(pick.get('secondary_keywords', []))}. Search int
 
 OUTPUT: an HTML body only (no h1, html or body tags), plain formatting, in this order:
 1. Intro: 2-3 short sentences, under 80 words, containing the exact primary keyword once.
-2. Immediately after it ONE paragraph that starts with <strong>Quick answer:</strong> and has 2-3 sentences that answer the search query directly
-   (for a comparison, say who should pick what). No heading before or after it, and NO 'Key takeaways' section anywhere.
-3. The body sections from the template. 5 to 7 <h2> in total including the FAQ, <h3> where useful. Paragraphs of 2-3 sentences.
+2. Do NOT write a Quick answer paragraph or a 'Key takeaways' section in the html. The Quick answer goes in the JSON field quick_answer (see the end),
+   and the system inserts it right after the intro.
+3. The body sections from the template. {h2_rule} <h3> where useful. Paragraphs of 2-3 sentences.
 4. <h2>FAQ</h2> with exactly 4 questions as <h3>, phrased as people search, each with a short answer paragraph. Nothing after the FAQ.
 Do NOT write a risk disclaimer, a conclusion about disclaimers, an author line, chart or calendar markers, or any 'add your view' line: the system adds those.
 
@@ -514,7 +522,9 @@ LINKS
 HARD RULES: never give buy/sell signals, never promise profit, never claim 'best broker' or 'top broker', never invent prices, statistics, dates or study names
 (generic numbers only if clearly labelled as hypothetical examples).
 {revise}
-Return JSON with keys:
+Return JSON with keys, in this order:
+quick_answer (WRITE THIS FIRST, before the html: 40 to 60 words, 2-3 sentences that answer the title question directly; for a comparison say who should pick what;
+  plain text, no heading, no 'Quick answer:' label, no links),
 title, meta_description (150-155 characters exactly), slug (short, lowercase-hyphenated), html,
 labels (2-3 topical labels such as 'Position Sizing'; reuse existing ones where relevant: {json.dumps(labels)}; NEVER a ticker, symbol or exchange name),
 widgets: {{"chart": one of {SYMBOLS} or null, "calendar": true or false, "calendar_currencies": subset of {CALENDAR_CCY}, "reason": one line}}.
@@ -600,6 +610,100 @@ def ensure_internal_links(body, cands, internal, need=3):
     return place(body, "<!--CALENDAR-->", block + "<!--CALENDAR-->", r"<h2[^>]*>\s*(FAQ|Frequently)", False)
 
 
+QA_PARA = re.compile(r"<p[^>]*>\s*(?:<[^>]+>\s*)*Quick answer.*?</p>", re.S | re.I)
+STRUCTURAL_FAILS = ("H2 sections", "Quick answer")       # repaired in code, never a reason to regenerate
+
+
+def _sentences(t):
+    return [x for x in re.split(r"(?<=[.!?])\s+", " ".join(t.split())) if x]
+
+
+def build_quick_answer(body):
+    """A Quick answer made from the model's own text: the first paragraph under the first <h2>, else the intro. Whole sentences, 40-60 words."""
+    paras = []
+    m = re.search(r"<h2[^>]*>.*?</h2>(.*)", body, re.S | re.I)
+    if m:
+        paras += re.findall(r"<p[^>]*>(.*?)</p>", m.group(1), re.S | re.I)[:1]
+    paras += re.findall(r"<p[^>]*>(.*?)</p>", body, re.S | re.I)[:1]
+    for para in paras:
+        sents = _sentences(text_of(para))
+        out = []
+        for x in sents:
+            if len(" ".join(out + [x]).split()) > 60 or len(out) == 3:
+                break
+            out.append(x)
+        if len(out) >= 2 and len(" ".join(out).split()) >= 30:
+            return " ".join(out)
+    return ""
+
+
+def ensure_quick_answer(art):
+    """The Quick answer comes from the JSON field and is inserted by code right after the intro; the model cannot forget it.
+    Returns a note (what was done) for the log."""
+    body = art["html"]
+    given = " ".join(text_of(str(art.get("quick_answer") or "")).split())
+    given = re.sub(r"^quick answer:?\s*", "", given, flags=re.I)
+    ok = lambda t: 30 <= len(t.split()) <= 70 and 2 <= sentence_count(t) <= 3
+    note = "from the model's quick_answer field"
+    if not ok(given):
+        existing = QA_PARA.search(body)
+        got = re.sub(r"^quick answer:?\s*", "", " ".join(text_of(existing.group(0)).split()), flags=re.I) if existing else ""
+        if ok(got):
+            return "kept the model's own Quick answer paragraph"
+        trimmed = []
+        for x in _sentences(got):                     # the model's paragraph is too long: keep whole sentences up to 3 and 60 words
+            if len(" ".join(trimmed + [x]).split()) > 60 or len(trimmed) == 3:
+                break
+            trimmed.append(x)
+        if got and ok(" ".join(trimmed)):
+            given, note = " ".join(trimmed), "REPAIRED in code: trimmed the model's own Quick answer paragraph"
+        else:
+            given = build_quick_answer(QA_PARA.sub("", body))
+            note = "REPAIRED in code: built from the model's own opening text"
+        if not ok(given):
+            return "no usable Quick answer (the quality gate will flag it)"
+    body = QA_PARA.sub("", body)
+    para = "<p><strong>Quick answer:</strong> %s</p>" % htmlmod.escape(given, quote=False)
+    m = re.search(r"</p>", body)
+    art["html"] = (body[:m.end()] + para + body[m.end():]) if m else para + body
+    return note
+
+
+def merge_sections(art, limit=7):
+    """Too many <h2>: merge the two shortest adjacent sections (never the FAQ) by turning the second heading into an <h3>. Returns the merge count."""
+    merged = 0
+    while True:
+        body = art["html"]
+        h2s = list(re.finditer(r"<h2[^>]*>(.*?)</h2>", body, re.S | re.I))
+        if len(h2s) <= limit:
+            return merged
+        spans = []
+        for i, h in enumerate(h2s):
+            end = h2s[i + 1].start() if i + 1 < len(h2s) else len(body)
+            spans.append((h, len(text_of(body[h.end():end]).split()), text_of(h.group(1)).strip().lower().startswith(("faq", "frequently"))))
+        best = None
+        for i in range(len(spans) - 1):
+            if spans[i][2] or spans[i + 1][2]:
+                continue
+            size = spans[i][1] + spans[i + 1][1]
+            if best is None or size < best[0]:
+                best = (size, i + 1)
+        if best is None:
+            return merged
+        h = spans[best[1]][0]
+        body = body[:h.start()] + "<h3>" + h.group(1) + "</h3>" + body[h.end():]
+        art["html"] = body
+        merged += 1
+
+
+def repair_structure(art, quiet=False):
+    """Repairs in code the two failures that used to burn retries: missing Quick answer and too many <h2>. Log lines say what was done."""
+    note = ensure_quick_answer(art)
+    n = merge_sections(art)
+    if n or not quiet:
+        print("Structure: Quick answer %s%s" % (note, ("; merged %d pair(s) of sections to get to 7 H2 or fewer" % n) if n else ""))
+
+
 def expand(art, pick):
     MIN_WORDS = pick.get("min_words", globals()["MIN_WORDS"])
     for _ in range(2):
@@ -677,6 +781,8 @@ def rule_checks(art, body, pick, internal, n_cands=3, pillar_url=None):
         fails.append("missing the 'Quick answer:' paragraph right after the intro")
     elif not 2 <= sentence_count(re.sub(r"^quick answer:?\s*", "", qa[0], flags=re.I)) <= 3:
         fails.append("Quick answer must be 2 to 3 sentences")
+    elif not 30 <= len(re.sub(r"^quick answer:?\s*", "", qa[0], flags=re.I).split()) <= 70:
+        fails.append("Quick answer must be about 40 to 60 words")
     faq = re.split(r"<h2[^>]*>\s*(?:FAQ|Frequently)", body, flags=re.I)
     if len(faq) < 2 or len(re.findall(r"<h3", faq[-1], re.I)) != 4:
         fails.append("FAQ must have exactly 4 H3 questions")
@@ -851,7 +957,9 @@ def generate(pick, cluster, existing, pillar_url, labels):
             continue
         art["meta_description"] = fit_meta(art["meta_description"])
         repair_meta(art, pick)
+        repair_structure(art)
         expand(art, pick)
+        repair_structure(art, quiet=True)               # expand may add sections; the Quick answer is already in place, this only re-merges
         body, removed = finish(art["html"], cands, internal)
         if removed:
             print("Removed bad links:", removed)
@@ -870,6 +978,10 @@ def generate(pick, cluster, existing, pillar_url, labels):
         if best is None or (len(fails), -score) < (len(best["fails"]), -best["score"]):
             best = cand
         if not fails and score >= PASS_SCORE:
+            break
+        real = [f for f in fails if not any(k in f for k in STRUCTURAL_FAILS)]
+        if fails and not real and score >= PASS_SCORE:
+            print("Only structure checks remain and code could not repair them; not spending more quota on retries.")
             break
         prior = {"html": art["html"]}
         feedback = fails + fixes
@@ -1285,6 +1397,12 @@ def main():
     words_n = len(text_of(best["body"]).split())
     print("RESULT: title=%r seo_score=%d needs_review=%s failed_checks=%s" % (
         title, best["score"], needs_review, best["fails"] or "none"))
+    if needs_review:
+        print("needs-review kept because: " + ("; ".join(best["fails"]) if best["fails"] else "SEO score %d is below %d" % (best["score"], PASS_SCORE)))
+    else:
+        print("All checks pass after repair: no needs-review label.")
+    print("STRUCTURE: %d H2 section(s) including the FAQ, Quick answer present: %s" % (
+        len(re.findall(r"<h2", best["body"], re.I)), bool(QA_PARA.search(best["body"]))))
 
     if DRY_RUN:
         print("DRY RUN, not inserting. LABELS:", post_labels)

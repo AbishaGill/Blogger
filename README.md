@@ -57,6 +57,8 @@ The same code runs locally with `python add_visuals.py "Exact draft title" --app
 In code: `add_visuals_to_existing_draft(title)`.
 
 ## Quality gate
+Structure is repaired in code instead of regenerating: the Quick answer comes from a required `quick_answer` JSON field (40-60 words) that code inserts after the intro (if missing, it is built from the model's own opening text), and when there are more than 7 H2 the two shortest adjacent sections are merged. Pillar guides use a fixed outline: definition, 3 core sections, common mistakes, next steps, then the FAQ (7 H2). The gate runs again after the repair; `needs-review` stays only if a check still fails or the score is under 80, and the log says why.
+
 Code checks title length and naturalness, meta length, keyword in the intro, headings, Quick answer, 5-7 H2, intro under 80 words, 4 FAQ, 3-5 internal links (cluster pillar required, no vague anchors like "click here"), 1400-2200 words (1000-1800 for the weekly preview), banned phrases (including filler such as "delve", "landscape", "unlock", "ultimate guide"; "leverage" is only banned as a verb), first-person experience claims, and template rules (comparison table, verdict, no prices). "Best/top broker" wording is flagged in the top comment so you can rewrite or verify it.
 Every link is checked (HTTP 200, external only from an authority allowlist). A second Gemini pass scores the draft; up to 2 rewrites.
 Below 80 or any failed check: the draft is still saved with the label `needs-review`.
