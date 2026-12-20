@@ -229,6 +229,9 @@ def inspect_draft(title, creds):
     c = p.get("content", "")
     srcs = re.findall(r'<img[^>]+src="([^"]+)"', c)
     print("post id %s | %d <img> tag(s), %d <figure> tag(s) | updated %s" % (p["id"], len(srcs), c.count("<figure"), p.get("updated")))
+    print("status %s | chart widgets %d | calendar widgets %d | signup boxes %d | H2 sections %d | Quick answer %s | disclaimers %d | affiliate text %s" % (
+        status_of(p["id"], creds), c.count("tvw-chart"), c.count("tvw-cal"), c.count('class="nli"'), len(re.findall(r"<h2\b", c)),
+        "yes" if re.search(r"Quick answer", c) else "no", c.count("Disclaimer:"), "yes" if re.search(r"affiliate", re.sub(r"<!--.*?-->", "", c, flags=re.S), re.I) else "no"))
     m = re.search(r"IMAGES:[^\n]*", c)
     print("top comment:", m.group(0)[:300] if m else "no IMAGES line")
     first_p = c.lower().find("quick answer")
