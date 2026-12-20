@@ -70,6 +70,12 @@ except Exception as e:   # matplotlib missing etc.: posts are still saved, just 
     print("WARNING: image library unavailable:", str(e)[:100])
 IMAGE_REPO = os.environ.get("GITHUB_REPOSITORY") or "AbishaGill/Blogger"   # public repo served through jsDelivr
 MAX_VISUALS = 4
+MAX_COMPARISON_VISUALS = 2
+# Concept diagrams allowed in comparison/tool posts (never tool interfaces, prices, rankings or fake screenshots), with the words
+# the post text must contain for the diagram to be justified.
+COMPARISON_CONCEPTS = {"risk-reward-box": ["risk-reward", "risk reward", "risk/reward"], "position-size-diagram": ["position size", "position sizing"],
+                       "support-and-resistance": ["support", "resistance"], "candlestick-anatomy": ["candlestick", "candle"],
+                       "trend-channel": ["channel", "trendline", "trend line"]}
 VISUAL_MARK = re.compile(r"<!--\s*VISUAL:([a-z-]+)\s*-->")
 SHOT_MARK = re.compile(r"<!--\s*SCREENSHOT:(.*?)-->", re.S)
 
@@ -492,7 +498,10 @@ VISUALS: no section may run longer than about 250 words without a table, a list 
 belongs to. Use a diagram only when it teaches what that section explains; a post that explains chart patterns needs one for EVERY pattern it explains.
 Risk posts may use risk-reward-box or position-size-diagram; candlestick posts may use candlestick-anatomy, doji, hammer or engulfing.
 caption = one plain sentence saying what the diagram shows (no prices, no statistics); alt_text = descriptive, uses the topic naturally.
-Tool, platform and comparison posts get NO diagrams (visuals = []). Instead place 1 to 3 markers <!--SCREENSHOT:describe the exact screenshot the owner should take-->
+Aim for 2 to {MAX_VISUALS} diagrams when the topic allows; never pad.
+Comparison, tool and platform posts: NEVER draw tool interfaces, prices, rankings or fake screenshots. You may add 1 or 2 concept diagrams ONLY from
+{", ".join(COMPARISON_CONCEPTS)}, and only when a section really explains that concept in words (for example a position sizing section gets position-size-diagram);
+if no concept fits, visuals = []. Always also place 1 to 3 markers <!--SCREENSHOT:describe the exact screenshot the owner should take-->
 where a screenshot would help, and list the same descriptions in the JSON key screenshots. Never invent a screenshot or describe one as if it existed.
 
 LINKS
@@ -714,8 +723,14 @@ def visual_checks(art, body, pick, tpl, heads):
     marks = VISUAL_MARK.findall(body)
     shots = SHOT_MARK.findall(body)
     if tpl == "comparison":
-        if marks:
-            fails.append("comparison posts get no diagrams, remove the <!--VISUAL:...--> markers")
+        low = text_of(body).lower()
+        if len(marks) > MAX_COMPARISON_VISUALS or len(set(marks)) != len(marks) or any(t not in COMPARISON_CONCEPTS for t in marks):
+            fails.append("comparison posts may have at most %d concept diagrams (%s), no other <!--VISUAL:...--> markers" % (MAX_COMPARISON_VISUALS, ", ".join(COMPARISON_CONCEPTS)))
+        else:
+            for t in marks:
+                kw = COMPARISON_CONCEPTS[t]
+                if not (all(k in low for k in kw) if t == "support-and-resistance" else any(k in low for k in kw)):
+                    fails.append("diagram %s is not explained in the text, remove its marker" % t)
         if not 1 <= len(shots) <= 4:
             fails.append("comparison posts need 1 to 3 <!--SCREENSHOT:describe the screenshot--> markers")
     elif V:
@@ -943,16 +958,19 @@ def _digits_or_claims(t):
 
 
 def plan_visuals(art, body, pick):
-    """Validated visual plan: library types only, at most MAX_VISUALS, none for comparison posts.
+    """Validated visual plan: library types only, at most MAX_VISUALS (comparison posts: concept diagrams only, at most 2).
     Each entry: {type, caption, alt}. Captions with numbers or claims fall back to a plain description."""
-    if not V or pick.get("template") == "comparison":
+    if not V:
         return []
+    comparison = pick.get("template") == "comparison"
     raw = {v.get("type"): v for v in (art.get("visuals") or []) if isinstance(v, dict)}
     order = [t for t in VISUAL_MARK.findall(body) if t in V.LIBRARY]
     order += [t for t in raw if t in V.LIBRARY and t not in order]
+    if comparison:                      # concept diagrams only, and only where the body has a marker for them
+        order = [t for t in VISUAL_MARK.findall(body) if t in COMPARISON_CONCEPTS]
     plan = []
     for t in dict.fromkeys(order):
-        if len(plan) >= MAX_VISUALS:
+        if len(plan) >= (MAX_COMPARISON_VISUALS if comparison else MAX_VISUALS):
             break
         v, (_, ttl, default_alt) = raw.get(t, {}), V.LIBRARY[t]
         cap = " ".join(str(v.get("caption", "")).split())
@@ -1025,6 +1043,18 @@ def apply_visuals(body, plan, imgs):
                     body = body[:q + 4] + fig + body[q + 4:]
                     break
     return body
+
+
+def long_sections(body, limit=250):
+    """Headings of sections over `limit` words that have no image, list or table (FAQ excluded)."""
+    out = []
+    for sec in re.split(r"<h2[^>]*>", body, flags=re.I)[1:]:
+        title = text_of(sec.split("</h2>")[0]).strip()
+        if title.lower().startswith(("faq", "frequently")):
+            continue
+        if len(text_of(sec).split()) > limit and not re.search(r"<img|<figure|<table|<ul|<ol", sec, re.I):
+            out.append(title[:60])
+    return out
 
 
 def apply_screenshots(body):
@@ -1140,7 +1170,7 @@ def build_post(best, pick, cluster, plan=None, imgs=None, img_note=""):
              "SECONDARY KEYWORDS: " + clean(", ".join(pick.get("secondary_keywords", []))), "TEMPLATE: %s" % pick.get("template"),
              "WIDGETS: chart=%s calendar=%s (%s)" % (sym or "none", ("high-importance " + "/".join(cal)) if cal else "none", clean(why)),
              "IMAGES: " + (("featured + %d diagram(s): %s" % (len(imgs["visuals"]), ", ".join([imgs["featured"]["name"]] + [i["name"] for i in imgs["visuals"].values()])))
-                           if imgs else "none (%s)" % (clean(img_note) or "not generated")),
+                           if imgs else (("not hosted (%s)" if img_note.startswith("dry run") else "failed - %s") % (clean(img_note) or "images were not rendered"))),
              "SEO SCORE: %d%s" % (score, (" (failed checks: %s)" % clean("; ".join(fails))) if fails else ""),
              "NUMBERS TO CHECK: " + (clean(" | ".join(numbers)) or "none found"),
              "CLAIMS TO VERIFY: " + (clean(" | ".join(claims)) or "none listed"),
@@ -1150,6 +1180,10 @@ def build_post(best, pick, cluster, plan=None, imgs=None, img_note=""):
                      + " | ".join("%d) %s" % (i + 1, clean(s)) for i, s in enumerate(shots)))
     if broker_claim:
         lines.append("BROKER CLAIM FOUND (best/top broker wording): rewrite the claim or verify it")
+    longs = long_sections(body)
+    if longs:
+        lines.append("LONG SECTIONS (over ~250 words, no image, list or table; consider adding one): " + clean(" | ".join(longs)))
+        print("WARNING: %d section(s) run over about 250 words with no image, list or table" % len(longs))
     comment = "<!--\n" + "\n".join(lines) + "\n-->\n"
 
     labels = clean_labels(cluster["name"], art.get("labels", []), needs_review)
@@ -1157,13 +1191,34 @@ def build_post(best, pick, cluster, plan=None, imgs=None, img_note=""):
 
 
 RUNS_HEADER = ["date", "content_type", "cluster", "primary_keyword", "title", "word_count", "seo_score",
-               "topic_score", "score_breakdown", "max_similarity"]
+               "images_status", "topic_score", "score_breakdown", "max_similarity"]
 
 
 def check_author():
     if AUTHOR_NAME.strip().lower() in ("", "your name") or "your name" in AUTHOR_NAME.lower():
         raise SystemExit("STOP: AUTHOR_NAME in main.py is still the placeholder 'Your Name'. Set AUTHOR_NAME to your real name "
                          "and AUTHOR_BIO to one true sentence about you (no invented credentials), then run again.")
+
+
+def verify_saved_images(blogger, blog_id, saved, imgs, img_note):
+    """Re-read the saved draft and count its images, so a missing image can never go unnoticed. Returns the images_status text."""
+    expected = (1 + len(imgs["visuals"])) if imgs else 0
+    if not imgs:
+        status = "failed: " + (" ".join(img_note.split())[:150] or "images were not rendered")
+        print("IMAGES: " + status)
+        return status
+    try:
+        post = blogger.posts().get(blogId=blog_id, postId=saved["id"]).execute()
+        found = len(re.findall(r"<img\b[^>]*src=\"[^\"]*/assets/", post.get("content", "")))
+    except Exception as e:
+        found = -1
+        print("WARNING: could not re-read the saved draft:", str(e)[:100])
+    if found == expected:
+        status = "ok: %d image(s), checked in the saved draft" % found
+    else:
+        status = "failed: saved draft has %d of %d expected images" % (found, expected)
+    print("SAVED DRAFT IMAGES: found %d, expected %d" % (found, expected))
+    return status
 
 
 def main():
@@ -1233,8 +1288,9 @@ def main():
         print("DRY RUN, not inserting. LABELS:", post_labels)
         print(body)
         return
-    blogger.posts().insert(blogId=blog_id, isDraft=True,
-                           body={"title": title, "content": body, "labels": post_labels}).execute()
+    saved = blogger.posts().insert(blogId=blog_id, isDraft=True,
+                                   body={"title": title, "content": body, "labels": post_labels}).execute()
+    images_status = verify_saved_images(blogger, blog_id, saved, imgs, img_note)
     used.append(pick.get("used_key", pick["primary_keyword"]))
     json.dump(used, open("used.json", "w"), indent=1)
     new_file = not os.path.exists("runs.csv")
@@ -1243,7 +1299,7 @@ def main():
         if new_file:
             w.writerow(RUNS_HEADER)
         w.writerow([date.today().isoformat(), ctype, cluster["name"], pick["primary_keyword"], title, words_n,
-                    best["score"], pick.get("topic_score"), json.dumps(pick.get("breakdown", {})), round(sim, 2)])
+                    best["score"], images_status, pick.get("topic_score"), json.dumps(pick.get("breakdown", {})), round(sim, 2)])
     slug = re.sub(r"[^a-z0-9-]+", "-", best["art"].get("slug", "").lower()).strip("-")
     print("Draft saved:", title)
 

@@ -469,7 +469,8 @@ def host_images(files, repo, folder="assets", wait=True):
         if wait:
             for name, u in urls.items():
                 ok = False
-                for _ in range(8):                      # a brand-new commit can take a few seconds to reach the CDN
+                deadline = time.time() + 120            # a brand-new commit can take a while to reach the CDN: retry for up to 2 minutes
+                while True:
                     try:
                         r = requests.get(u, timeout=20)
                         if r.status_code == 200 and r.headers.get("content-type", "").startswith("image/"):
@@ -477,9 +478,11 @@ def host_images(files, repo, folder="assets", wait=True):
                             break
                     except Exception:
                         pass
+                    if time.time() >= deadline:
+                        break
                     time.sleep(6)
                 if not ok:
-                    return {}, "image URL did not return HTTP 200: " + u
+                    return {}, "image URL did not return HTTP 200 within 2 minutes: " + u
         return urls, None
     except Exception as e:
         return {}, "hosting error: " + str(e)[:120]
