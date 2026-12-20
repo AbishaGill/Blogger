@@ -76,7 +76,36 @@ def list_drafts(creds):
             return out
 
 
+INLINE = re.compile(r"\[AFFILIATE:\s*([^\]]+?)\s*\]", re.I)
+
+
+def inline_main():
+    """Replace each leftover inline [AFFILIATE: label] with its plain label; nothing else changes. Backs up the current text first."""
+    creds = get_creds()
+    for p in list_drafts(creds):
+        title, pid, content = p.get("title", ""), p["id"], p.get("content", "")
+        if title.startswith(SKIP_PREFIXES) or "[AFFILIATE" not in content.upper():
+            continue
+        new, n = INLINE.subn(lambda m: m.group(1), content)
+        old_paras = [x for x in re.findall(r"<p\b[^>]*>(?:(?!</p>).)*?</p>", content, re.S) if "[AFFILIATE" in x.upper()]
+        new_paras = [INLINE.sub(lambda m: m.group(1), x) for x in old_paras]
+        print("%s | %d token(s)" % (title[:70], n))
+        for a, b in zip(old_paras, new_paras):
+            print("   BEFORE:", " ".join(re.sub(r"<[^>]+>", " ", a).split())[:600])
+            print("   AFTER :", " ".join(re.sub(r"<[^>]+>", " ", b).split())[:600])
+        os.makedirs(BACKUP_DIR, exist_ok=True)
+        open(os.path.join(BACKUP_DIR, pid + ".before-inline.html"), "w", encoding="utf-8").write(content)
+        requests.patch(API + "/posts/" + pid, headers=_hdr(creds), json={"content": new}, timeout=60).raise_for_status()
+        st = status_of(pid, creds)
+        print("   updated, now a %s" % st)
+        if st != "DRAFT":
+            requests.patch(API + "/posts/" + pid, headers=_hdr(creds), json={"content": content}, timeout=60)
+            sys.exit("STOP: not a draft after the update; restored.")
+
+
 def main():
+    if "--inline" in sys.argv:
+        return inline_main()
     apply, restore = "--apply" in sys.argv, "--restore" in sys.argv
     creds = get_creds()
     if restore:
