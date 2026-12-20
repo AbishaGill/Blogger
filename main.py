@@ -1388,13 +1388,14 @@ def check_author():
                          "and AUTHOR_BIO to one true sentence about you (no invented credentials), then run again.")
 
 
-def draft_created_today(blogger, blog_id):
-    """Why a new draft should be skipped, or '' when none was created today (UTC). Checks the bot's own run log and the draft list."""
-    today = date.today().isoformat()
+def draft_created_today(blogger, blog_id, day=None):
+    """Why a new draft should be skipped, or '' when none was created on `day` (default: today, UTC). Checks the bot's own run log and the draft
+    list. `day` (YYYY-MM-DD) exists so a dry run can show what the guard would do on another date."""
+    today = day or datetime.now(timezone.utc).date().isoformat()
     try:
         rows = list(csv.DictReader(open("runs.csv", encoding="utf-8", newline="")))
-        if rows and rows[-1].get("date") == today:
-            return "runs.csv already records a draft for today"
+        if any(r.get("date") == today for r in rows):
+            return "runs.csv already records a draft for that day"
     except OSError:
         pass
     try:
@@ -1402,8 +1403,8 @@ def draft_created_today(blogger, blog_id):
         for it in items:
             if it.get("title", "").startswith(("BACKUP", "Image test")) or not it.get("published"):
                 continue
-            if datetime.fromisoformat(it["published"]).astimezone(timezone.utc).date() == datetime.now(timezone.utc).date():
-                return "a draft created today already exists in Blogger"
+            if datetime.fromisoformat(it["published"]).astimezone(timezone.utc).date().isoformat() == today:
+                return "a draft created that day already exists in Blogger"
     except Exception as e:
         print("WARNING: could not check the draft list for today:", str(e)[:100])
     return ""
@@ -1441,6 +1442,12 @@ def main():
     blogger = build("blogger", "v3", credentials=creds)
     blog_id = os.environ["BLOG_ID"]
 
+    if DRY_RUN:                                                  # show what the guard would do, for today and for any dates asked for
+        for d in [datetime.now(timezone.utc).date().isoformat()] + [x.strip() for x in os.environ.get("GUARD_TEST_DATES", "").split(",") if x.strip()]:
+            wd = date.fromisoformat(d).weekday()
+            why = draft_created_today(blogger, blog_id, d)
+            print("GUARD CHECK %s (%s): %s%s" % (d, "Monday, preview exempt" if wd == 0 else "weekday", ("would SKIP: " + why) if why else "would RUN",
+                                                  " (exempt anyway)" if (why and wd == 0) else ""))
     # One draft per day. The Monday preview is exempt (it has its own once-per-week guard); FORCE=1 or the dry run skip the guard.
     if not DRY_RUN and not os.environ.get("FORCE") and date.today().weekday() != 0:
         why = draft_created_today(blogger, blog_id)

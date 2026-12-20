@@ -11,6 +11,7 @@ Auth: browser login (InstalledAppFlow, client_secret.json kept OUTSIDE the repo,
 BLOGGER_REFRESH_TOKEN / GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET environment variables when they are set.
 Needs the public images repo (see README) and must run from inside the repo folder.
 """
+import html as htmlmod
 import os
 import re
 import sys
@@ -247,6 +248,35 @@ def inspect_draft(title, creds):
             print("  ", u.split("/")[-1], "error", str(e)[:80])
 
 
+def fix_featured_alt(title, creds):
+    """Replace ONLY the alt text of the featured image in an existing draft (new wording, no labels, no &#x27;). Backs up first; keeps it a draft."""
+    post = find_draft(title, creds)
+    pid, old = post["id"], post["content"]
+    if status_of(pid, creds) != "DRAFT":
+        raise SystemExit("Refusing: the post is not confirmed as a draft.")
+    pat = re.compile(r'(<img\b[^>]*?\ssrc="[^"]*-featured\.webp"[^>]*?\salt=")([^"]*)(")')
+    ms = list(pat.finditer(old))
+    if len(ms) != 1:
+        raise SystemExit("Expected exactly one featured image, found %d. Nothing changed." % len(ms))
+    new_alt = V.attr_escape(V.featured_alt(htmlmod.unescape(post["title"])))
+    new = old[:ms[0].start(2)] + new_alt + old[ms[0].end(2):]
+    if new.replace(new_alt, ms[0].group(2), 1) != old:                       # nothing but the alt attribute may differ
+        raise SystemExit("Safety check failed. Nothing changed.")
+    os.makedirs("backups", exist_ok=True)
+    path = os.path.join("backups", "%s-before-alt.html" % _slug(title))
+    open(path, "w", encoding="utf-8").write(old)
+    print("Backup written to", path)
+    print("old alt:", htmlmod.unescape(ms[0].group(2)))
+    print("new alt:", htmlmod.unescape(new_alt))
+    r = requests.patch(API + "/posts/" + pid, headers=_hdr(creds), json={"content": new}, timeout=60)
+    r.raise_for_status()
+    st = status_of(pid, creds)
+    print("updated; status now", st)
+    if st != "DRAFT":
+        requests.patch(API + "/posts/" + pid, headers=_hdr(creds), json={"content": old}, timeout=60)
+        raise SystemExit("Not a draft after the update: restored from the backup.")
+
+
 def delete_draft(title, creds):
     """Delete a DRAFT by exact title. Refuses anything except the test and backup drafts this tool creates."""
     if not (title == "Image test" or title.startswith(BACKUP_PREFIX)):
@@ -278,6 +308,8 @@ if __name__ == "__main__":
         image_test(creds)
     elif action == "delete-image-test":
         delete_draft("Image test", creds)
+    elif action == "fix-alt":
+        fix_featured_alt(args[0], creds)
     elif action == "inspect":
         inspect_draft(args[0], creds)
     elif action == "restore":

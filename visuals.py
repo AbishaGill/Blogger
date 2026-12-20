@@ -442,12 +442,17 @@ def featured_alt(title):
     return clean_alt("Cover image with the article title: " + clean_alt(title, 90))
 
 
+def attr_escape(s):
+    """Escape for a double-quoted HTML attribute: & < > and the double quote only. An apostrophe stays a plain apostrophe (no &#x27;)."""
+    return htmlmod.escape(s, quote=False).replace('"', "&quot;")
+
+
 def figure_html(url, alt, w, h, caption, featured=False):
     """figure + figcaption with width/height (reserves space, so no layout shift). Everything below the featured image is lazy."""
     load = 'fetchpriority="high"' if featured else 'loading="lazy" decoding="async"'
     cap = ('<figcaption style="font-size:13px;line-height:1.4;color:#555;margin-top:6px">%s</figcaption>' % htmlmod.escape(caption)) if caption else ""
     return ('<figure style="margin:22px 0;text-align:center"><img src="%s" alt="%s" width="%d" height="%d" %s '
-            'style="max-width:100%%;height:auto"/>%s</figure>' % (url, htmlmod.escape(alt, True), w, h, load, cap))
+            'style="max-width:100%%;height:auto"/>%s</figure>' % (url, attr_escape(alt), w, h, load, cap))
 
 
 def _git(*args):

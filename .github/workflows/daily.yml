@@ -12,6 +12,10 @@ on:
         description: "Create a draft even if one was already created today"
         type: boolean
         default: false
+      guard_test_dates:
+        description: "Dry run only: comma separated dates (YYYY-MM-DD) to show what the same-day guard would do on those days"
+        type: string
+        default: ""
 permissions:
   contents: write
   issues: write
@@ -31,6 +35,7 @@ jobs:
         env:
           DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
           FORCE: ${{ inputs.force && '1' || '' }}
+          GUARD_TEST_DATES: ${{ inputs.guard_test_dates }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           BLOGGER_REFRESH_TOKEN: ${{ secrets.BLOGGER_REFRESH_TOKEN }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}

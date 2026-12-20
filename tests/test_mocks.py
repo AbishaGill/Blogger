@@ -85,8 +85,9 @@ def alt_featured_describes_image_and_is_clean():
 @test
 def alt_single_escaping_in_html():
     html = V.figure_html("https://x/y.webp", V.featured_alt("A Trader&#x27;s Guide"), 1200, 630, "", featured=True)
-    assert 'alt="Cover image with the article title: A Trader&#x27;s Guide"' in html, html
-    assert "&amp;#x27;" not in html
+    assert 'alt="Cover image with the article title: A Trader\'s Guide"' in html, html
+    assert "&#x27;" not in html and "&amp;#x27;" not in html
+    assert 'alt="a &quot;quoted&quot; &amp; b"' in V.figure_html("u", 'a "quoted" & b', 1, 1, "")
 
 
 @test
@@ -151,7 +152,7 @@ def in_tmp(fn):
 def guard_runs_csv_today():
     def go(d):
         with open("runs.csv", "w", newline="", encoding="utf-8") as f:
-            csv.writer(f).writerows([["date", "title"], [M.date.today().isoformat(), "x"]])
+            csv.writer(f).writerows([["date", "title"], [M.datetime.now(M.timezone.utc).date().isoformat(), "x"]])
         assert "runs.csv" in M.draft_created_today(FakeBlogger(), "1")
     in_tmp(go)
 
@@ -164,6 +165,19 @@ def guard_api_draft_today_and_ignores_backups():
         assert M.draft_created_today(FakeBlogger([{"title": "A real draft", "published": now}]), "1") != ""
         assert M.draft_created_today(FakeBlogger([{"title": "BACKUP before images: x", "published": now}, {"title": "Image test", "published": now}]), "1") == ""
         assert M.draft_created_today(FakeBlogger([{"title": "Older draft", "published": old}]), "1") == ""
+    in_tmp(go)
+
+
+@test
+def guard_checks_any_given_day():
+    def go(d):
+        with open("runs.csv", "w", newline="", encoding="utf-8") as f:
+            csv.writer(f).writerows([["date", "title"], ["2026-12-20", "x"], ["2026-12-19", "y"]])
+        assert M.draft_created_today(FakeBlogger(), "1", "2026-12-20") != ""
+        assert M.draft_created_today(FakeBlogger(), "1", "2026-12-22") == ""
+        pub = "2026-12-21T01:30:00+00:00"
+        assert M.draft_created_today(FakeBlogger([{"title": "New draft", "published": pub}]), "1", "2026-12-21") != ""
+        assert M.draft_created_today(FakeBlogger([{"title": "New draft", "published": pub}]), "1", "2026-12-22") == ""
     in_tmp(go)
 
 
