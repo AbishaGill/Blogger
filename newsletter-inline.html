@@ -1,14 +1,14 @@
-<div class="nli" id="nli-{{UID}}" style="clear:both;box-sizing:border-box;max-width:100%;margin:32px 0;padding:20px;border:1px solid #d9d9d9;border-radius:8px;font-family:inherit">
-<p style="margin:0 0 6px;font-size:20px;font-weight:700;line-height:1.3">Free trading discipline checklist</p>
-<p style="margin:0 0 14px;font-size:15px;line-height:1.5">A short checklist for risk management and trading routine. Educational only, no signals.</p>
+<div class="nli" id="nli-{{UID}}" style="clear:both;box-sizing:border-box;position:relative;max-width:100%;margin:32px 0;padding:20px;border:1px solid #d9d9d9;border-radius:8px;font-family:inherit">
+<p style="margin:0 0 6px;font-size:20px;font-weight:700;line-height:1.3">Get new articles by email</p>
+<p style="margin:0 0 14px;font-size:15px;line-height:1.5">New posts on risk management and trading discipline. Educational only.</p>
 <form novalidate style="margin:0">
 <div style="display:flex;flex-wrap:wrap;gap:8px">
 <input type="email" name="email" required autocomplete="email" placeholder="you@example.com" aria-label="Email address" style="flex:1 1 220px;min-width:0;box-sizing:border-box;padding:11px 12px;font-size:16px;border:1px solid #888;border-radius:6px">
-<button type="submit" style="flex:0 0 auto;padding:11px 18px;font-size:16px;font-weight:700;color:#fff;background:#1a56db;border:0;border-radius:6px;cursor:pointer">Get the checklist</button>
+<button type="submit" style="flex:0 0 auto;padding:11px 18px;font-size:16px;font-weight:700;color:#fff;background:#1a56db;border:0;border-radius:6px;cursor:pointer">Subscribe</button>
 </div>
 <input type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0">
 <p class="nli-msg" role="status" aria-live="polite" style="margin:10px 0 0;font-size:14px;min-height:0"></p>
-<p style="margin:10px 0 0;font-size:12px;line-height:1.4;color:#555">By submitting you agree to receive occasional emails from this blog and accept the <a href="{{PRIVACY_URL}}">Privacy Policy</a>.</p>
+<p style="margin:10px 0 0;font-size:12px;line-height:1.4;color:#555">Emails are used only for blog updates. See <a href="{{PRIVACY_URL}}">Privacy Policy</a>.</p>
 </form>
 <script>
 (function(){
@@ -17,14 +17,17 @@ var f=root.querySelector('form'),msg=root.querySelector('.nli-msg');
 f.addEventListener('submit',function(e){
 e.preventDefault();
 var em=f.email.value.trim();
-if(!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(em)){msg.textContent='Please enter a valid email address.';msg.style.color='#b00020';return;}
+if(!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(em)||em.length>254){msg.style.color='#b00020';msg.textContent='Please enter a valid email address.';return;}
 var b=f.querySelector('button');b.disabled=true;
-// Success means "request sent", not "email confirmed": no-cors hides the reply and no email is sent.
+// Success means "request sent", not "email confirmed": no-cors hides the reply, and no email is sent.
 var d=new URLSearchParams();d.append('email',em);d.append('source_url',location.origin+location.pathname);d.append('website',f.website.value);
+try{
 fetch('{{ENDPOINT}}',{method:'POST',mode:'no-cors',body:d}).then(function(){
-msg.style.color='#0a6b2d';msg.innerHTML='Thanks! <a href="{{CHECKLIST_URL}}">Open the checklist</a>.';
-try{localStorage.setItem('nlp_state_v1',JSON.stringify({subscribed:true}));}catch(x){}
-}).catch(function(){b.disabled=false;msg.style.color='#b00020';msg.textContent='Could not send right now. Please try again.';});
+msg.style.color='#0a6b2d';msg.innerHTML='Thanks, you are on the list. Meanwhile, here is the free <a href="{{CHECKLIST_URL}}">trading checklist</a>.';
+try{localStorage.setItem('nlp_state_v1',JSON.stringify({subscribed:true,closedAt:Date.now()}));}catch(x){}
+}).catch(fail);
+}catch(x){fail();}
+function fail(){b.disabled=false;msg.style.color='#b00020';msg.textContent='Could not send right now. Please try again in a moment.';}
 });
 })();
 </script>

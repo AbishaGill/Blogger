@@ -7,3 +7,4 @@ token*.json
 __pycache__/
 __pycache__/
 backups/
+newsletter-popup.ready.html

@@ -41,7 +41,7 @@ FIRST_PERSON = re.compile(r"\b(?:i|we)(?:'ve| have)?\s+(?:personally\s+)?(?:test
 PRICE_FIG = re.compile(r"[$\u20ac\u00a3]\s?\d|\b\d[\d,.]*\s?(?:usd|dollars|euros|per month|/month|a month|/mo)\b", re.I)
 MODIFIERS = ["how to", "what is", "best", "vs", "for beginners", "small account", "strategy", "example"]
 WRITER_MODELS = ["gemini-3.5-flash", "gemini-3.5-flash-lite"]
-NEWSLETTER_ENDPOINT = "PASTE_APPS_SCRIPT_URL_HERE"  # Apps Script /exec URL, keep equal to newsletter-popup.html
+NEWSLETTER_ENDPOINT = "https://script.google.com/macros/s/AKfycbw5zgsi2F95-r8xMqyw_DUr-OAJlX9YD9iglFp5lA3fSJt98ZFy4crxPHQrBIv-iMOcSw/exec"  # the only place the URL lives; build_popup.py reads it from here
 CHECKLIST_URL = "/p/trading-checklist.html"
 PRIVACY_URL = "/p/privacy-policy.html"
 DISCLAIMER = ("<p><em>Disclaimer: this content is educational and is not financial advice. "
@@ -1041,9 +1041,21 @@ def tv_calendar(currencies, first=False):
                      "https://www.tradingview.com/economic-calendar/", "Economic calendar by TradingView", first)
 
 
+def endpoint_ok():
+    """The Apps Script web app answers a plain GET with 'ok' when it is deployed for 'Anyone'. A sign-in page means visitors could not subscribe."""
+    try:
+        r = requests.get(NEWSLETTER_ENDPOINT, timeout=25)
+        return r.status_code == 200 and r.text.strip() == "ok"
+    except Exception:
+        return False
+
+
 def newsletter_inline():
     if NEWSLETTER_ENDPOINT.startswith("PASTE_"):
         print("WARNING: NEWSLETTER_ENDPOINT not set, inline signup block skipped.")
+        return ""
+    if not endpoint_ok():
+        print("WARNING: the newsletter endpoint did not answer 'ok' (deploy the Apps Script as Web app, access: Anyone). Inline signup block skipped.")
         return ""
     try:
         t = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "newsletter-inline.html"), encoding="utf-8").read()
@@ -1053,6 +1065,15 @@ def newsletter_inline():
                  "CHECKLIST_URL": CHECKLIST_URL, "ENDPOINT": NEWSLETTER_ENDPOINT}.items():
         t = t.replace("{{%s}}" % k, v)
     return t
+
+
+def insert_newsletter(body):
+    """The inline signup box goes into every new draft exactly once, right before the FAQ (or at the end when there is no FAQ)."""
+    block = newsletter_inline()
+    if not block or "nli-" in body:
+        return body
+    m = re.search(r"<h2[^>]*>\s*(?:FAQ|Frequently)", body, re.I)
+    return body[:m.start()] + block + body[m.start():] if m else body + block
 
 
 def place(body, marker, block, anchor_re, after):
@@ -1268,6 +1289,7 @@ def build_post(best, pick, cluster, plan=None, imgs=None, img_note=""):
         body = (body[:m.end()] + group + body[m.end():]) if m else group + body
     if cal:
         body = place(body, "<!--CALENDAR-->", tv_calendar(cal, first=not sym), r"<h2[^>]*>\s*(FAQ|Frequently)", False)
+    body = insert_newsletter(body)
     body = "<p><em>Last updated: %s</em></p>" % date.today().strftime("%B %Y") + body
 
     clean = lambda s: " ".join(str(s).split()).replace("--", "-")
@@ -1299,7 +1321,7 @@ def build_post(best, pick, cluster, plan=None, imgs=None, img_note=""):
     comment = "<!--\n" + "\n".join(lines) + "\n-->\n"
 
     labels = clean_labels(cluster["name"], art.get("labels", []), needs_review)
-    return comment + body + DISCLAIMER + author_block() + newsletter_inline(), labels, needs_review
+    return comment + body + DISCLAIMER + author_block(), labels, needs_review
 
 
 RUNS_HEADER = ["date", "content_type", "cluster", "primary_keyword", "title", "word_count", "seo_score",

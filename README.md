@@ -84,14 +84,15 @@ Set AUTHOR_NAME (real name) and AUTHOR_BIO (one true sentence) at the top of `ma
 Emails go into a Google Sheet through a free Apps Script web app. Nothing is sent to subscribers.
 1. Create a Google Sheet (any name). Extensions > Apps Script. Paste `apps-script-collector.gs`, save.
 2. Deploy > New deployment > type Web app > Execute as **Me**, Who has access **Anyone** > Deploy, authorize. Copy the `/exec` URL.
-3. Paste that URL over `PASTE_APPS_SCRIPT_URL_HERE` in `main.py` (`NEWSLETTER_ENDPOINT`) and in `newsletter-popup.html` (`ENDPOINT`). Commit and push `main.py`.
-   Until it is replaced, the inline form is not added to posts and the popup stays off.
+3. The URL lives in one place only: `NEWSLETTER_ENDPOINT` in `main.py` (already set). Every new draft gets the inline signup box once, right before the FAQ.
+   The bot first checks that the endpoint answers `ok` to a plain GET; if the web app is not deployed for **Anyone** the box is skipped with a WARNING in the log.
 4. Blogger > Pages > New page, HTML view, paste `checklist-page.html`, permalink `/p/trading-checklist.html`, publish.
 5. Privacy Policy page (`/p/privacy-policy.html`) must say that email addresses submitted through the blog forms are stored in a Google Sheet
    and used for occasional emails, how to ask for deletion, and mention cookies/AdSense.
 6. The sheet `Subscribers` (timestamp, email, source_url) is created automatically. Only those 3 fields are stored, no IP.
-7. Popup: off by default (`POPUP_ENABLED = false` at the top of `newsletter-popup.html`). The inline block under each article is always on.
-   To use the popup later: set it to `true` and paste the file once into Theme > Edit HTML before `</body>`.
+7. Popup: `python build_popup.py` fills the endpoint from `main.py` into `newsletter-popup.ready.html` (git-ignored). Back up the theme first (Blogger > Theme > the arrow next
+   to Customize > Backup > Download), then Theme > Edit HTML, click inside the code, find `</body>` (Ctrl+F) and paste the whole .ready file on the line just before it, Save.
+   It shows on single post pages only, after 30 seconds or 50 percent scroll (whichever first), as a small corner card (slim bottom bar under 600px), once, then not again for 7 days.
 8. The form shows the checklist link right away. "Success" means the request was sent, not confirmed (the browser cannot read the Apps Script reply).
    After editing the script, deploy a **new version** of the web app or the old code keeps running.
 
