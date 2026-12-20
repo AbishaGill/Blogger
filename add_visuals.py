@@ -74,6 +74,15 @@ def plan_insertions(content, title, cluster):
         for t in V.patterns_in(re.sub(r"<[^>]+>", "", h.group(1))):
             if t not in seen:
                 seen.append(t)
+    generic = {"support-and-resistance", "candlestick-anatomy", "trend-channel", "breakout-and-retest"}   # too common in prose: heading only
+    counts = {}
+    for p in re.findall(r"<p[^>]*>(.*?)</p>", content, re.S | re.I):
+        for t in V.patterns_in(re.sub(r"<[^>]+>", " ", p)):
+            counts[t] = counts.get(t, 0) + 1
+    for t, n in sorted(counts.items(), key=lambda kv: -kv[1]):
+        if n >= 2 and t not in seen and t not in generic:
+            seen.append(t)
+    print("Pattern mentions in the body (counts only):", counts)
     for t in seen[:MAX_IMAGES - 1]:
         name, ttl, alt = V.LIBRARY[t]
         items.append(("diagram", t, name + ".webp", alt,
@@ -98,6 +107,11 @@ def insert_images(content, items, urls, dims):
                     at = q + 4 if q != -1 else hm.end()
                     break
             if at is None:
+                for pm in re.finditer(r"<p[^>]*>(.*?)</p>", out, re.S | re.I):
+                    if t in V.patterns_in(re.sub(r"<[^>]+>", " ", pm.group(1))):
+                        at = pm.end()
+                        break
+            if at is None:
                 continue
         out = out[:at] + fig + out[at:]
         figs.append(fig)
@@ -115,7 +129,6 @@ def add_visuals_to_existing_draft(title, creds=None, apply=False, backup_name=No
     if already:
         raise SystemExit("This draft already contains images from this tool: %s" % [i[2] for i in already])
     print("Draft id %s | patterns found: %s | images planned: %s" % (pid, seen, [i[2] for i in items]))
-    print("Headings in this draft:", [re.sub(r"<[^>]+>", "", h).strip() for h in re.findall(r"<h[23][^>]*>(.*?)</h[23]>", content, re.S | re.I)])
     preview = "https://www.blogger.com/blog/post/edit/preview/%s/%s" % (BLOG_ID, pid)
     if not apply:
         return {"post_id": pid, "planned": [i[2] for i in items], "applied": False, "preview": preview}
