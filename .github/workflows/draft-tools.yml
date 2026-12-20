@@ -6,7 +6,7 @@ on:
       action:
         description: "plan = show only | apply = add images to the draft | restore = undo apply | image-test / delete-image-test"
         type: choice
-        options: [plan, apply, restore, image-test, delete-image-test]
+        options: [plan, apply, inspect, restore, image-test, delete-image-test]
         default: plan
       title:
         description: "Exact title of the draft (not needed for image-test actions)"

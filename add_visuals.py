@@ -223,6 +223,22 @@ def image_test(creds, repo=IMAGE_REPO):
     print("PREVIEW: https://www.blogger.com/blog/post/edit/preview/%s/%s" % (BLOG_ID, p["id"]))
 
 
+def inspect_draft(title, creds):
+    """Read-only. Prints counts only (workflow logs are public): images in the saved draft, their URLs' HTTP status, the IMAGES comment line."""
+    p = find_draft(title, creds)
+    c = p.get("content", "")
+    srcs = re.findall(r'<img[^>]+src="([^"]+)"', c)
+    print("post id %s | %d <img> tag(s), %d <figure> tag(s) | updated %s" % (p["id"], len(srcs), c.count("<figure"), p.get("updated")))
+    m = re.search(r"IMAGES:[^\n]*", c)
+    print("top comment:", m.group(0)[:300] if m else "no IMAGES line")
+    for u in srcs:
+        try:
+            r = requests.get(u, timeout=30)
+            print("  ", u.split("/")[-1], r.status_code, r.headers.get("content-type"))
+        except Exception as e:
+            print("  ", u.split("/")[-1], "error", str(e)[:80])
+
+
 def delete_draft(title, creds):
     """Delete a DRAFT by exact title. Refuses anything except the test and backup drafts this tool creates."""
     if not (title == "Image test" or title.startswith(BACKUP_PREFIX)):
@@ -254,6 +270,8 @@ if __name__ == "__main__":
         image_test(creds)
     elif action == "delete-image-test":
         delete_draft("Image test", creds)
+    elif action == "inspect":
+        inspect_draft(args[0], creds)
     elif action == "restore":
         restore_from_backup_draft(args[0], creds)
     elif action in ("plan", "apply"):
