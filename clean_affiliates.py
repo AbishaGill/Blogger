@@ -24,6 +24,7 @@ EMPTY_P = r"(?:\s*<p\b[^>]*>\s*(?:<br\s*/?>|&nbsp;|\s)*</p>)?"
 DISCLOSURE = re.compile(r"[ \t]*<p\b[^>]*>(?:(?!</p>).)*?Affiliate disclosure(?:(?!</p>).)*?</p>[ \t]*\n?" + EMPTY_P, re.S | re.I)
 OWNER = re.compile(r"[ \t]*<p\b[^>]*>(?:(?!</p>).)*?\[Add your own view(?:(?!</p>).)*?</p>[ \t]*\n?" + EMPTY_P, re.S | re.I)
 AFF_P = re.compile(r"[ \t]*(" + P + r")[ \t]*\n?" + EMPTY_P, re.S | re.I)
+MANUAL_TEXT = []
 AFF_COMMENT = re.compile(r"^AFFILIATE PLACEHOLDERS TO REPLACE OR DELETE[^\n]*\n", re.M)
 
 
@@ -48,6 +49,7 @@ def clean(content):
             counts["affiliate_lines"] += 1
             return ""
         manual += 1
+        MANUAL_TEXT.append(" ".join(re.sub(r"<[^>]+>", " ", para).split()))
         return m.group(0)
     new = AFF_P.sub(aff, new)
     new, counts["comment_line"] = AFF_COMMENT.subn("", new)
@@ -94,7 +96,10 @@ def main():
         if title.startswith(SKIP_PREFIXES):
             print("SKIP (our own safety copy)  %s" % title)
             continue
+        del MANUAL_TEXT[:]
         new, counts, manual = clean(content)
+        for t in MANUAL_TEXT:
+            print("      manual paragraph: " + t[:400])
         n = sum(counts.values())
         print("%-9s %s | %s%s" % ("CHANGE" if new != content else "nothing", title[:70], counts, ("  MANUAL: %d placeholder(s) inside a longer paragraph" % manual) if manual else ""))
         if new == content or not apply:
