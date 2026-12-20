@@ -140,7 +140,10 @@ def add_visuals_to_existing_draft(title, creds=None, apply=False, backup_name=No
         raise SystemExit("This draft already contains images from this tool: %s" % [i[2] for i in already])
     print("Draft id %s | patterns found: %s | images planned: %s" % (pid, seen, [i[2] for i in items]))
     preview = "https://www.blogger.com/blog/post/edit/preview/%s/%s" % (BLOG_ID, pid)
-    print("Status:", status_of(pid, creds))
+    status0 = status_of(pid, creds)
+    print("Status:", status0)
+    if apply and status0 != "DRAFT":
+        raise SystemExit("Refusing to change this post: it is not confirmed to be a draft (%s)." % status0)
     if not apply:
         return {"post_id": pid, "planned": [i[2] for i in items], "applied": False, "preview": preview}
 
