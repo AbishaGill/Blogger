@@ -48,8 +48,13 @@ This works only while the repo is **public**. Do not put secrets, tokens or priv
 Every image URL is checked (HTTP 200) before the post is inserted. If hosting fails, the draft is still saved without images and a WARNING is logged; the run is never blocked.
 `backups/` is git-ignored so draft text never becomes public.
 
-## Add images to an existing draft
-`add_visuals.py` (run from inside this folder): `python add_visuals.py "Exact draft title"` shows the plan; add `--apply` to back up the draft to `backups/`, host the images, insert them (images only, text is verified byte-for-byte unchanged) and confirm the post is still a draft. In code: `add_visuals_to_existing_draft(title)`. Needs a browser login as the blog owner (credentials stay in memory) or the bot's environment variables.
+## Add images to an existing draft (no login needed)
+Run it from GitHub: **Actions > draft-tools > Run workflow**. It uses the bot's saved permission, so the blog owner never has to sign in or verify on a phone.
+Fill in the exact draft title and choose an action: `plan` (show only), `apply` (back up the draft, host the images, insert them, confirm it is still a draft),
+`restore` (put the backup back), `image-test` / `delete-image-test` (a tiny draft titled "Image test").
+Only images are inserted; the text is verified byte-for-byte unchanged. On GitHub the backup is a private Blogger draft titled "BACKUP before images: ..." (delete it when you are happy).
+The same code runs locally with `python add_visuals.py "Exact draft title" --apply` (needs a browser login as the blog owner); there `backups/` is git-ignored so draft text never becomes public.
+In code: `add_visuals_to_existing_draft(title)`.
 
 ## Quality gate
 Code checks title length and naturalness, meta length, keyword in the intro, headings, Quick answer, 5-7 H2, intro under 80 words, 4 FAQ, 3-5 internal links (cluster pillar required, no vague anchors like "click here"), 1400-2200 words (1000-1800 for the weekly preview), 1-2 affiliate placeholders on their own lines, banned phrases (including filler such as "delve", "landscape", "unlock", "ultimate guide"; "leverage" is only banned as a verb), first-person experience claims, and template rules (comparison table, verdict, no prices). "Best/top broker" wording is allowed only with the affiliate disclosure line, which code adds and flags in the top comment.

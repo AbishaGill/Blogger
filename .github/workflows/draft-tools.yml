@@ -1,0 +1,34 @@
+name: draft-tools
+# Runs the image tools on Blogger drafts with the bot's saved permission, so nobody has to sign in or verify a phone.
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "plan = show only | apply = add images to the draft | restore = undo apply | image-test / delete-image-test"
+        type: choice
+        options: [plan, apply, restore, image-test, delete-image-test]
+        default: plan
+      title:
+        description: "Exact title of the draft (not needed for image-test actions)"
+        type: string
+        default: "Explain Chart Patterns with Examples: A Trader's Guide"
+permissions:
+  contents: write
+concurrency:
+  group: blogger-drafts
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt
+      - run: python add_visuals.py --action "$ACTION" "$TITLE"
+        env:
+          ACTION: ${{ inputs.action }}
+          TITLE: ${{ inputs.title }}
+          BLOGGER_REFRESH_TOKEN: ${{ secrets.BLOGGER_REFRESH_TOKEN }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          BLOG_ID: ${{ secrets.BLOG_ID }}

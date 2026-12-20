@@ -4,6 +4,9 @@ affiliate line or owner note is touched. Never publishes, never calls Gemini.
     python add_visuals.py "Exact draft title"            # plan only (nothing changes)
     python add_visuals.py "Exact draft title" --apply     # backup, host images, update the draft, verify it is still a draft
 
+Without any login: run it from GitHub (Actions > draft-tools > Run workflow). It uses the bot's saved permission, so the blog
+owner never has to verify a sign-in. Actions: plan, apply, restore, image-test, delete-image-test.
+
 Auth: browser login (InstalledAppFlow, client_secret.json kept OUTSIDE the repo, credentials in memory only), or the
 BLOGGER_REFRESH_TOKEN / GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET environment variables when they are set.
 Needs the public images repo (see README) and must run from inside the repo folder.
@@ -22,6 +25,7 @@ CLIENT_SECRET = r"C:\Users\Tech Treasure\Documents\Blog\client_secret.json"
 SCOPES = ["https://www.googleapis.com/auth/blogger"]
 API = "https://www.googleapis.com/blogger/v3/blogs/%s" % BLOG_ID
 MAX_IMAGES = 6
+BACKUP_PREFIX = "BACKUP before images: "
 
 
 def get_creds():
@@ -51,9 +55,11 @@ def find_draft(title, creds):
     r = requests.get(API + "/posts", headers=_hdr(creds), timeout=60,
                      params={"status": "DRAFT", "fetchBodies": "true", "maxResults": 500, "orderBy": "updated"})
     r.raise_for_status()
-    hits = [p for p in r.json().get("items", []) if p.get("title", "").strip() == title.strip()]
+    norm = lambda t: t.replace("\u2019", "'").replace("\u2018", "'").strip()
+    items = r.json().get("items", [])
+    hits = [p for p in items if norm(p.get("title", "")) == norm(title)]
     if not hits:
-        raise SystemExit("No draft found with the exact title: %r" % title)
+        raise SystemExit("No draft found with the exact title %r. Drafts I can see: %s" % (title, [p.get("title") for p in items][:15]))
     hits.sort(key=lambda p: p.get("updated", ""), reverse=True)
     if len(hits) > 1:
         print("NOTE: %d drafts have this title, using the newest (updated %s, id %s)" % (len(hits), hits[0].get("updated"), hits[0]["id"]))
@@ -105,7 +111,7 @@ def add_visuals_to_existing_draft(title, creds=None, apply=False, backup_name=No
     blog_name = requests.get(API, headers=_hdr(creds), params={"fields": "name,url"}, timeout=30).json().get("name") or "faheemjamal.blogspot.com"
     cluster = (post.get("labels") or ["Trading"])[0]
     items, seen = plan_insertions(content, title, cluster)
-    already = [i for i in items if i[2].rsplit(".", 1)[0] in content]
+    already = [i for i in items if "/assets/" + i[2] in content]      # real image URLs only, not the file names listed in the top comment
     if already:
         raise SystemExit("This draft already contains images from this tool: %s" % [i[2] for i in already])
     print("Draft id %s | patterns found: %s | images planned: %s" % (pid, seen, [i[2] for i in items]))
@@ -117,6 +123,13 @@ def add_visuals_to_existing_draft(title, creds=None, apply=False, backup_name=No
     backup = os.path.join("backups", (backup_name or _slug(title)) + ".html")
     open(backup, "w", encoding="utf-8").write(content)
     print("Backup saved:", backup)
+    backup_draft = None
+    if os.environ.get("GITHUB_ACTIONS"):                        # the runner's disk disappears and this repo is public: keep the backup as a private Blogger draft
+        r = requests.post(API + "/posts", headers=_hdr(creds), params={"isDraft": "true"}, timeout=60,
+                          json={"title": BACKUP_PREFIX + title, "content": content, "labels": ["backup"]})
+        r.raise_for_status()
+        backup_draft = r.json()["id"]
+        print("Backup draft created in Blogger: id", backup_draft)
 
     files, dims = [], {}
     for kind, t, name, alt, cap in items:
@@ -139,7 +152,7 @@ def add_visuals_to_existing_draft(title, creds=None, apply=False, backup_name=No
         print("WARNING: the post is not a draft any more, restoring the backup")
         restore_from_backup(pid, backup, creds)
     return {"post_id": pid, "images": [(i[2], urls[i[2]]) for i in items if i[2] in urls], "status": after.get("status"),
-            "backup": backup, "preview": preview, "applied": True}
+            "backup": backup, "backup_draft_id": backup_draft, "preview": preview, "applied": True}
 
 
 def restore_from_backup(post_id, backup_path, creds):
@@ -148,11 +161,69 @@ def restore_from_backup(post_id, backup_path, creds):
     print("Restored draft", post_id, "from", backup_path)
 
 
+def restore_from_backup_draft(title, creds):
+    """Copy the saved backup draft back into the original draft (GitHub route)."""
+    backup = find_draft(BACKUP_PREFIX + title, creds)
+    orig = find_draft(title, creds)
+    r = requests.patch(API + "/posts/" + orig["id"], headers=_hdr(creds), json={"content": backup["content"]}, timeout=60)
+    r.raise_for_status()
+    print("Restored draft", orig["id"], "from backup draft", backup["id"])
+
+
+def image_test(creds, repo=IMAGE_REPO):
+    """Tiny draft titled 'Image test' with a featured card and one diagram, to check images show in Blogger Preview."""
+    blog_name = requests.get(API, headers=_hdr(creds), params={"fields": "name"}, timeout=30).json().get("name") or "faheemjamal.blogspot.com"
+    fb, fw, fh = V.render_featured("Image test", "Trading Platforms", blog_name)
+    db, dw, dh = V.render_visual("head-and-shoulders")
+    files = [("image-test-featured.webp", fb, fw, fh), ("head-and-shoulders-pattern-example.webp", db, dw, dh)]
+    urls, err = V.host_images(files, repo)
+    if err:
+        raise SystemExit("Hosting failed: " + err)
+    html = (V.figure_html(urls[files[0][0]], "Image test featured card", fw, fh, "", featured=True)
+            + "<p>Image test: the branded card above and the diagram below are hosted on jsDelivr. Delete this draft after checking.</p>"
+            + V.figure_html(urls[files[1][0]], "Head and shoulders chart pattern with neckline", dw, dh,
+                            "Head and shoulders drawn on synthetic candles. Illustration, not real market data."))
+    r = requests.post(API + "/posts", headers=_hdr(creds), params={"isDraft": "true"}, json={"title": "Image test", "content": html}, timeout=60)
+    r.raise_for_status()
+    p = r.json()
+    print("Image test draft id %s status %s" % (p["id"], p.get("status")))
+    print("PREVIEW: https://www.blogger.com/blog/post/edit/preview/%s/%s" % (BLOG_ID, p["id"]))
+
+
+def delete_draft(title, creds):
+    """Delete a DRAFT by exact title. Refuses anything except the test and backup drafts this tool creates."""
+    if not (title == "Image test" or title.startswith(BACKUP_PREFIX)):
+        raise SystemExit("Refusing to delete %r: only 'Image test' and backup drafts can be deleted here." % title)
+    p = find_draft(title, creds)
+    r = requests.delete(API + "/posts/" + p["id"], headers=_hdr(creds), timeout=60)
+    print("Deleted draft", p["id"], "->", r.status_code)
+
+
 if __name__ == "__main__":
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    if not args:
+    argv = sys.argv[1:]
+    action = "plan"
+    if "--action" in argv:
+        i = argv.index("--action")
+        action = argv[i + 1]
+        del argv[i:i + 2]
+    if "--apply" in argv:
+        action = "apply"
+    nm = None
+    if "--backup-name" in argv:
+        i = argv.index("--backup-name")
+        nm = argv[i + 1]
+        del argv[i:i + 2]
+    args = [a for a in argv if not a.startswith("--")]
+    if action not in ("image-test",) and not args:
         sys.exit(__doc__)
-    nm = sys.argv[sys.argv.index("--backup-name") + 1] if "--backup-name" in sys.argv else None
-    if nm in args:
-        args.remove(nm)
-    print(add_visuals_to_existing_draft(args[0], apply="--apply" in sys.argv, backup_name=nm))
+    creds = get_creds()
+    if action == "image-test":
+        image_test(creds)
+    elif action == "delete-image-test":
+        delete_draft("Image test", creds)
+    elif action == "restore":
+        restore_from_backup_draft(args[0], creds)
+    elif action in ("plan", "apply"):
+        print(add_visuals_to_existing_draft(args[0], creds=creds, apply=(action == "apply"), backup_name=nm))
+    else:
+        sys.exit("Unknown action: " + action)
