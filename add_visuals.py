@@ -51,6 +51,16 @@ def _slug(s):
     return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")[:50]
 
 
+def status_of(pid, creds):
+    """'DRAFT', 'LIVE' or 'UNKNOWN', decided from the list endpoints (a single post's status field is not reliable for drafts)."""
+    for st in ("DRAFT", "LIVE"):
+        r = requests.get(API + "/posts", headers=_hdr(creds), timeout=60, params={"status": st, "maxResults": 500, "fields": "items(id)"})
+        r.raise_for_status()
+        if any(p["id"] == pid for p in r.json().get("items", [])):
+            return st
+    return "UNKNOWN"
+
+
 def find_draft(title, creds):
     r = requests.get(API + "/posts", headers=_hdr(creds), timeout=60,
                      params={"status": "DRAFT", "fetchBodies": "true", "maxResults": 500, "orderBy": "updated"})
@@ -130,6 +140,7 @@ def add_visuals_to_existing_draft(title, creds=None, apply=False, backup_name=No
         raise SystemExit("This draft already contains images from this tool: %s" % [i[2] for i in already])
     print("Draft id %s | patterns found: %s | images planned: %s" % (pid, seen, [i[2] for i in items]))
     preview = "https://www.blogger.com/blog/post/edit/preview/%s/%s" % (BLOG_ID, pid)
+    print("Status:", status_of(pid, creds))
     if not apply:
         return {"post_id": pid, "planned": [i[2] for i in items], "applied": False, "preview": preview}
 
@@ -139,10 +150,15 @@ def add_visuals_to_existing_draft(title, creds=None, apply=False, backup_name=No
     print("Backup saved:", backup)
     backup_draft = None
     if os.environ.get("GITHUB_ACTIONS"):                        # the runner's disk disappears and this repo is public: keep the backup as a private Blogger draft
-        r = requests.post(API + "/posts", headers=_hdr(creds), params={"isDraft": "true"}, timeout=60,
-                          json={"title": BACKUP_PREFIX + title, "content": content, "labels": ["backup"]})
+        try:
+            old = find_draft(BACKUP_PREFIX + title, creds)
+            r = requests.patch(API + "/posts/" + old["id"], headers=_hdr(creds), json={"content": content}, timeout=60)
+            backup_draft = old["id"]
+        except SystemExit:
+            r = requests.post(API + "/posts", headers=_hdr(creds), params={"isDraft": "true"}, timeout=60,
+                              json={"title": BACKUP_PREFIX + title, "content": content, "labels": ["backup"]})
+            backup_draft = r.json().get("id") if r.ok else None
         r.raise_for_status()
-        backup_draft = r.json()["id"]
         print("Backup draft created in Blogger: id", backup_draft)
 
     files, dims = [], {}
@@ -160,12 +176,12 @@ def add_visuals_to_existing_draft(title, creds=None, apply=False, backup_name=No
     assert check == content, "safety check failed: something other than the images changed"       # text untouched, byte for byte
     r = requests.patch(API + "/posts/" + pid, headers=_hdr(creds), json={"content": new}, timeout=60)
     r.raise_for_status()
-    after = requests.get(API + "/posts/" + pid, headers=_hdr(creds), params={"fields": "id,status,title"}, timeout=30).json()
-    print("Updated. status after update:", after.get("status"))
-    if after.get("status") != "DRAFT":
-        print("WARNING: the post is not a draft any more, restoring the backup")
+    status = status_of(pid, creds)
+    print("Updated. status after update:", status)
+    if status != "DRAFT":
+        print("WARNING: could not confirm the post is still a draft (%s), restoring the backup" % status)
         restore_from_backup(pid, backup, creds)
-    return {"post_id": pid, "images": [(i[2], urls[i[2]]) for i in items if i[2] in urls], "status": after.get("status"),
+    return {"post_id": pid, "images": [(i[2], urls[i[2]]) for i in items if i[2] in urls], "status": status,
             "backup": backup, "backup_draft_id": backup_draft, "preview": preview, "applied": True}
 
 
