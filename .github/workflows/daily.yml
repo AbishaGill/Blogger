@@ -5,14 +5,23 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Generate and print only, do not insert into Blogger"
+        description: "Generate only, do not insert into Blogger (the article is not printed in the public log)"
+        type: boolean
+        default: false
+      force:
+        description: "Create a draft even if one was already created today"
         type: boolean
         default: false
 permissions:
   contents: write
+  issues: write
+concurrency:
+  group: blogger-drafts            # shared with draft-tools: two runs never edit Blogger at the same time
+  cancel-in-progress: false
 jobs:
   run:
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -21,6 +30,7 @@ jobs:
       - run: python main.py
         env:
           DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
+          FORCE: ${{ inputs.force && '1' || '' }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           BLOGGER_REFRESH_TOKEN: ${{ secrets.BLOGGER_REFRESH_TOKEN }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
@@ -38,3 +48,16 @@ jobs:
           git commit -m "update topics" || echo "nothing to commit"
           git pull --rebase -q
           git push
+      - name: Open an issue if the run failed or timed out
+        if: ${{ failure() || cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The issue only links the run: no titles, keywords or article text (this repository is public).
+          body="The daily-drafts run did not finish. Open it here: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          n=$(gh issue list --state open --search "daily-drafts run failed in:title" --json number --jq '.[0].number' || true)
+          if [ -n "$n" ]; then
+            gh issue comment "$n" --body "$body" || echo "could not comment on the issue"
+          else
+            gh issue create --title "daily-drafts run failed" --body "$body" || echo "could not create an issue (are issues enabled for this repository?)"
+          fi

@@ -69,7 +69,7 @@ def find_draft(title, creds):
     items = r.json().get("items", [])
     hits = [p for p in items if norm(p.get("title", "")) == norm(title)]
     if not hits:
-        raise SystemExit("No draft found with the exact title %r. Drafts I can see: %s" % (title, [p.get("title") for p in items][:15]))
+        raise SystemExit("No draft found with the exact title %r. %d draft(s) are visible (titles are not printed: workflow logs are public)." % (title, len(items)))
     hits.sort(key=lambda p: p.get("updated", ""), reverse=True)
     if len(hits) > 1:
         print("NOTE: %d drafts have this title, using the newest (updated %s, id %s)" % (len(hits), hits[0].get("updated"), hits[0]["id"]))
@@ -78,7 +78,7 @@ def find_draft(title, creds):
 
 def plan_insertions(content, title, cluster):
     """[(kind, type_or_None, filename, alt, caption)] for the featured image and every pattern the post explains (max MAX_IMAGES)."""
-    items = [("featured", None, _slug(title) + "-featured.webp", "%s: %s" % (title, cluster), "")]
+    items = [("featured", None, _slug(title) + "-featured.webp", V.featured_alt(title), "")]
     seen = []
     for h in re.finditer(r"<h[23][^>]*>(.*?)</h[23]>", content, re.S | re.I):
         for t in V.patterns_in(re.sub(r"<[^>]+>", "", h.group(1))):

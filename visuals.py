@@ -424,6 +424,24 @@ def render_featured(title, cluster, blog_name):
 
 
 # ---------- HTML and hosting ----------------------------------------------------
+LABEL_WORDS = re.compile(r"\bneeds-review\b", re.I)
+
+
+def clean_alt(text, limit=125):
+    """Alt text for an image: HTML entities unescaped (figure_html escapes once), no labels, no stray punctuation, at most `limit` characters."""
+    t = htmlmod.unescape(htmlmod.unescape(str(text or "")))      # twice: titles that came back from the API may be escaped already
+    t = LABEL_WORDS.sub("", t)
+    t = " ".join(t.split()).strip(" :-|,;")
+    if len(t) > limit:
+        t = t[:limit].rsplit(" ", 1)[0].rstrip(" :-|,;")
+    return t
+
+
+def featured_alt(title):
+    """The featured image is a branded cover card that shows the article title, so the alt text says exactly that (no cluster name, no labels)."""
+    return clean_alt("Cover image with the article title: " + clean_alt(title, 90))
+
+
 def figure_html(url, alt, w, h, caption, featured=False):
     """figure + figcaption with width/height (reserves space, so no layout shift). Everything below the featured image is lazy."""
     load = 'fetchpriority="high"' if featured else 'loading="lazy" decoding="async"'

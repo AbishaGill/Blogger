@@ -1,6 +1,6 @@
 import os, re, csv, json, math, time, random, html as htmlmod
 from collections import Counter
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlparse
 import requests
 from google import genai
@@ -33,6 +33,9 @@ BANNED = ["guaranteed", "risk free", "risk-free", "sure profit", "buy now", "sel
 VOICE_BANNED = ["in today's fast-paced world", "it is important to note", "it's important to note", "delve", "landscape",
                 "comprehensive guide", "ultimate guide", "game-changer", "game changer", "unlock", "navigate the complexities",
                 "whether you are a beginner or a seasoned trader", "whether you're a beginner or a seasoned trader"]
+# Extra words that must not appear in the meta description (it is the search snippet, so filler hurts most there).
+META_FILLER = re.compile(r"\b(?:ultimate|comprehensive|master(?:ing|s|ed)?|discover|unlock\w*|delve\w*|game[- ]changer|everything you need(?: to know)?|"
+                         r"next level|supercharge\w*)\b", re.I)
 # 'leverage' is a real trading term, so only the filler verb use is banned.
 LEVERAGE_VERB = re.compile(r"\bto leverage\b|\b(?:can|will|should|could|may) leverage\b|\bleveraging\b|\bleverages\s+(?:the|your|its|a|an)\b")
 FIRST_PERSON = re.compile(r"\b(?:i|we)(?:'ve| have)?\s+(?:personally\s+)?(?:tested|tried|used|traded|reviewed|compared|spent|found|noticed|learned|seen)\b"
@@ -84,6 +87,13 @@ CFG = types.GenerateContentConfig(response_mime_type="application/json")
 
 
 # ---------- helpers ----------------------------------------------------------
+def scrub(x):
+    """Public workflow logs must not contain post titles, headings, keywords or anchor text: quoted text inside a message is replaced by '...'."""
+    if isinstance(x, (list, tuple)):
+        return [scrub(i) for i in x]
+    return re.sub(r"'[^']*'|\"[^\"]*\"", "'...'", str(x))
+
+
 def ask(prompt, models=None):
     last = None
     for attempt in range(6):
@@ -362,7 +372,7 @@ def pick_topic(existing, used, creds, blog_url, ctype, rejected):
         for line in open("topics_seed.txt", encoding="utf-8"):
             kw = line.strip()
             if kw and not kw.startswith("#") and kw not in used and kw not in rejected and not too_close(kw, titles):
-                print("Topic from seed file:", kw)
+                print("Topic taken from the seed file")
                 return {"primary_keyword": kw, "secondary_keywords": [], "search_intent": "from owner seed file",
                         "why_winnable": "owner picked it from Search Console", "difficulty": "n/a",
                         "cluster": cluster["name"], "content_type": ctype, "topic_score": "seed", "breakdown": {}}, cluster, pillar_url
@@ -581,14 +591,25 @@ def fit_meta(m):
     return m
 
 
+def meta_filler(m):
+    """Banned or filler words found in a meta description (same list as the body, plus META_FILLER)."""
+    low = norm(m.lower())
+    hit = [b for b in BANNED + VOICE_BANNED if b in low]
+    if LEVERAGE_VERB.search(low):
+        hit.append("leverage (as a verb)")
+    hit += [x.group(0).lower() for x in META_FILLER.finditer(low)]
+    return list(dict.fromkeys(hit))
+
+
 def repair_meta(art, pick):
     for _ in range(3):
         n = len(art["meta_description"])
-        if 150 <= n <= 155:
+        bad = meta_filler(art["meta_description"])
+        if 150 <= n <= 155 and not bad:
             return
         try:
             r = parse(ask(f"""Rewrite this meta description to be 150-155 characters long (count carefully, it is currently {n}).
-Keep the keyword "{pick['primary_keyword']}", make it a compelling search snippet, no quotes.
+Keep the keyword "{pick['primary_keyword']}", make it a compelling search snippet, no quotes. Plain, specific wording; never use these words: {", ".join(bad) or "ultimate, comprehensive, master, discover, unlock"}.
 Current: {art['meta_description']}
 Return JSON: {{"meta_description": "..."}}"""))
             art["meta_description"] = fit_meta(r["meta_description"])
@@ -763,6 +784,9 @@ def rule_checks(art, body, pick, internal, n_cands=3, pillar_url=None):
         fails.append("title repeats a word 3 times, it looks stuffed")
     if not 150 <= len(art["meta_description"]) <= 155:
         fails.append("meta_description is %d chars, must be 150-155" % len(art["meta_description"]))
+    mf = meta_filler(art["meta_description"])
+    if mf:
+        fails.append("meta_description uses banned or filler words: " + ", ".join(mf))
     if kw not in " ".join(plain.split()[:100]).lower():
         fails.append("exact primary keyword '%s' missing from first 100 words" % kw)
     heads = re.findall(r"<h[23][^>]*>(.*?)</h[23]>", body, flags=re.S | re.I)
@@ -969,11 +993,11 @@ def generate(pick, cluster, existing, pillar_url, labels):
             if pol != body:
                 pbody, _ = finish(pol, cands, internal)
                 pfails = rule_checks(art, pbody, pick, internal, len(cands), pillar_url)
-                print("Polish pass:", "applied" if not pfails else "rejected (%s)" % "; ".join(pfails)[:160])
+                print("Polish pass:", "applied" if not pfails else "rejected (%s)" % "; ".join(scrub(pfails))[:160])
                 if not pfails:
                     body = pbody
         score, fixes = editor(art, body, pick)
-        print("Attempt %d: SEO score %d, failed checks: %s" % (attempt + 1, score, fails or "none"))
+        print("Attempt %d: SEO score %d, failed checks: %s" % (attempt + 1, score, scrub(fails) or "none"))
         cand = {"art": art, "body": body, "fails": fails, "score": score}
         if best is None or (len(fails), -score) < (len(best["fails"]), -best["score"]):
             best = cand
@@ -1109,7 +1133,7 @@ def plan_visuals(art, body, pick):
         cap = " ".join(str(v.get("caption", "")).split())
         if not 15 <= len(cap) <= 220 or _digits_or_claims(cap):
             cap = "%s on synthetic candles, labelled to show how the pattern is read." % ttl
-        alt = " ".join(str(v.get("alt_text", "")).split())
+        alt = V.clean_alt(v.get("alt_text", ""))
         if len(alt.split()) < 5 or len(alt) > 160 or _digits_or_claims(alt):
             alt = default_alt
         plan.append({"type": t, "caption": cap.rstrip(".") + ". Illustration, not real market data.", "alt": alt})
@@ -1254,13 +1278,41 @@ def bad_label(label):
             or (len(u) == 6 and u[:3] in SYMBOL_CODES and u[3:] in SYMBOL_CODES) or not s)
 
 
-def clean_labels(cluster_name, model_labels, needs_review):
-    """Cluster name plus up to 3 topical labels. Never symbols, tickers or exchange names."""
+BLOCKED_LABELS = {"news", "blog", "general", "uncategorized", "uncategorised", "updates", "misc", "other", "post", "posts", "article", "articles",
+                  "market news", "trading news", "latest news", "tips", "featured"}
+
+
+def _stem(w):
+    return w[:-1] if len(w) > 3 and w.endswith("s") else w
+
+
+def _tokens(t):
+    return {_stem(w) for w in re.findall(r"[a-z0-9]+", t.lower()) if len(w) > 2}
+
+
+def clean_labels(cluster_name, model_labels, needs_review, context="", other_clusters=None, strong=""):
+    """Cluster name plus up to 3 topical labels. Never symbols, tickers, exchange names, generic labels such as 'News', or labels that do not
+    appear in the post (context = title, keywords and headings). Another cluster's name is only kept when the post's title or primary keyword
+    (strong) says so."""
+    if other_clusters is None:
+        try:
+            other_clusters = [c["name"] for c in json.load(open("clusters.json", encoding="utf-8"))]
+        except Exception:
+            other_clusters = []
+    other = {c.lower() for c in other_clusters if c.lower() != cluster_name.lower()}
+    ctx, strong_ctx = _tokens(context), _tokens(strong)
     out = [cluster_name]
     for l in model_labels or []:
         l = " ".join(str(l).split())
-        if l and not bad_label(l) and l.lower() not in [x.lower() for x in out] and len(out) < 4:
-            out.append(l)
+        low = l.lower()
+        if not l or bad_label(l) or low in BLOCKED_LABELS or low in [x.lower() for x in out] or len(out) >= 4:
+            continue
+        toks = _tokens(l)
+        if not toks or not toks <= ctx:                   # every word of the label must appear in the post's own title, keywords or headings
+            continue
+        if low in other and not toks <= strong_ctx:       # a different cluster's name needs support in the title or primary keyword itself
+            continue
+        out.append(l)
     return out + (["needs-review"] if needs_review else [])
 
 
@@ -1279,7 +1331,7 @@ def build_post(best, pick, cluster, plan=None, imgs=None, img_note=""):
 
     # Top group, right after the Quick answer: featured image, chart.
     feat = imgs.get("featured") if imgs else None
-    feat_html = V.figure_html(feat["url"], "%s: %s" % (art["title"], cluster["name"]), feat["w"], feat["h"], "", featured=True) if feat else ""
+    feat_html = V.figure_html(feat["url"], V.featured_alt(art["title"]), feat["w"], feat["h"], "", featured=True) if feat else ""
     group = feat_html + (tv_chart(sym, True) if sym else "")
     m = re.search(r"<p[^>]*>\s*(?:<[^>]+>\s*)*Quick answer.*?</p>", body, re.S | re.I)
     if m:
@@ -1320,7 +1372,9 @@ def build_post(best, pick, cluster, plan=None, imgs=None, img_note=""):
         print("WARNING: %d section(s) run over about 250 words with no image, list or table" % len(longs))
     comment = "<!--\n" + "\n".join(lines) + "\n-->\n"
 
-    labels = clean_labels(cluster["name"], art.get("labels", []), needs_review)
+    ctx = " ".join([art["title"], pick["primary_keyword"], " ".join(pick.get("secondary_keywords", []))]
+                   + [text_of(h) for h in re.findall(r"<h[23][^>]*>(.*?)</h[23]>", body, re.S | re.I)])
+    labels = clean_labels(cluster["name"], art.get("labels", []), needs_review, ctx, strong=art["title"] + " " + pick["primary_keyword"])
     return comment + body + DISCLAIMER + author_block(), labels, needs_review
 
 
@@ -1332,6 +1386,27 @@ def check_author():
     if AUTHOR_NAME.strip().lower() in ("", "your name") or "your name" in AUTHOR_NAME.lower():
         raise SystemExit("STOP: AUTHOR_NAME in main.py is still the placeholder 'Your Name'. Set AUTHOR_NAME to your real name "
                          "and AUTHOR_BIO to one true sentence about you (no invented credentials), then run again.")
+
+
+def draft_created_today(blogger, blog_id):
+    """Why a new draft should be skipped, or '' when none was created today (UTC). Checks the bot's own run log and the draft list."""
+    today = date.today().isoformat()
+    try:
+        rows = list(csv.DictReader(open("runs.csv", encoding="utf-8", newline="")))
+        if rows and rows[-1].get("date") == today:
+            return "runs.csv already records a draft for today"
+    except OSError:
+        pass
+    try:
+        items = blogger.posts().list(blogId=blog_id, status="DRAFT", maxResults=50, fields="items(title,published)").execute().get("items", [])
+        for it in items:
+            if it.get("title", "").startswith(("BACKUP", "Image test")) or not it.get("published"):
+                continue
+            if datetime.fromisoformat(it["published"]).astimezone(timezone.utc).date() == datetime.now(timezone.utc).date():
+                return "a draft created today already exists in Blogger"
+    except Exception as e:
+        print("WARNING: could not check the draft list for today:", str(e)[:100])
+    return ""
 
 
 def verify_saved_images(blogger, blog_id, saved, imgs, img_note):
@@ -1366,6 +1441,13 @@ def main():
     blogger = build("blogger", "v3", credentials=creds)
     blog_id = os.environ["BLOG_ID"]
 
+    # One draft per day. The Monday preview is exempt (it has its own once-per-week guard); FORCE=1 or the dry run skip the guard.
+    if not DRY_RUN and not os.environ.get("FORCE") and date.today().weekday() != 0:
+        why = draft_created_today(blogger, blog_id)
+        if why:
+            print("SKIPPED today: %s. Nothing saved. (Run with the force option to override.)" % why)
+            return
+
     existing = get_existing(blogger, blog_id)
     print("Existing live posts:", len(existing))
     blog = blogger.blogs().get(blogId=blog_id, fields="url,name").execute()
@@ -1383,9 +1465,8 @@ def main():
         pick, cluster, pillar_url = pick_topic(existing, used, creds, blog_url, ctype, rejected)
         ctype = pick["content_type"]
         pick["template"] = choose_template(pick, cluster, pillar_url, used)
-        print("TOPIC: %s | type %s | template %s | cluster %s | intent: %s | difficulty %s\nTOPIC SCORE: %s %s\nWHY: %s" % (
-            pick["primary_keyword"], ctype, pick["template"], cluster["name"], pick.get("search_intent"), pick.get("difficulty"),
-            pick.get("topic_score"), json.dumps(pick.get("breakdown", {})), pick.get("why_winnable")))
+        print("TOPIC: type %s | template %s | cluster %s | difficulty %s\nTOPIC SCORE: %s %s" % (   # the keyword and title stay out of public logs
+            ctype, pick["template"], cluster["name"], pick.get("difficulty"), pick.get("topic_score"), json.dumps(pick.get("breakdown", {}))))
         best = generate(pick, cluster, existing, pillar_url, labels)
         sim, sim_title = max_similarity(text_of(best["body"]), existing)
         print("Similarity guard: max cosine %.2f vs '%s' (limit %.2f)" % (sim, sim_title, SIM_LIMIT))
@@ -1417,18 +1498,20 @@ def main():
     body, post_labels, needs_review = build_post(best, pick, cluster, plan, imgs, img_note)
     title = best["art"]["title"]
     words_n = len(text_of(best["body"]).split())
-    print("RESULT: title=%r seo_score=%d needs_review=%s failed_checks=%s" % (
-        title, best["score"], needs_review, best["fails"] or "none"))
+    print("RESULT: seo_score=%d needs_review=%s failed_checks=%s" % (best["score"], needs_review, scrub(best["fails"]) or "none"))
     if needs_review:
-        print("needs-review kept because: " + ("; ".join(best["fails"]) if best["fails"] else "SEO score %d is below %d" % (best["score"], PASS_SCORE)))
+        print("needs-review kept because: " + ("; ".join(scrub(best["fails"])) if best["fails"] else "SEO score %d is below %d" % (best["score"], PASS_SCORE)))
     else:
         print("All checks pass after repair: no needs-review label.")
     print("STRUCTURE: %d H2 section(s) including the FAQ, Quick answer present: %s" % (
         len(re.findall(r"<h2", best["body"], re.I)), bool(QA_PARA.search(best["body"]))))
 
     if DRY_RUN:
-        print("DRY RUN, not inserting. LABELS:", post_labels)
-        print(body)
+        if os.environ.get("GITHUB_ACTIONS"):                     # workflow logs are public: never print the article there
+            print("DRY RUN, not inserting. Article not printed in public logs (%d characters). Run it on your own computer to see it." % len(body))
+        else:
+            print("DRY RUN, not inserting. LABELS:", post_labels)
+            print(body)
         return
     saved = blogger.posts().insert(blogId=blog_id, isDraft=True,
                                    body={"title": title, "content": body, "labels": post_labels}).execute()
@@ -1443,7 +1526,7 @@ def main():
         w.writerow([date.today().isoformat(), ctype, cluster["name"], pick["primary_keyword"], title, words_n,
                     best["score"], images_status, pick.get("topic_score"), json.dumps(pick.get("breakdown", {})), round(sim, 2)])
     slug = re.sub(r"[^a-z0-9-]+", "-", best["art"].get("slug", "").lower()).strip("-")
-    print("Draft saved:", title)
+    print("Draft saved.")
 
 
 if __name__ == "__main__":

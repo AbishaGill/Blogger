@@ -102,3 +102,13 @@ Emails go into a Google Sheet through a free Apps Script web app. Nothing is sen
 - `revenue.csv`: empty template (date, url, clicks, impressions, adsense_earnings). Fill it in by hand each week.
 - `symbols.json`: verified TradingView symbols (see above).
 - Widgets: TradingView boxes have fixed heights and load only when scrolled near, so they cause no layout shift (measured CLS under 0.001).
+
+## Reliability and housekeeping
+- `daily.yml`: 90 minute timeout, a shared concurrency group (`blogger-drafts`, so it never overlaps `draft-tools`), and a same-day guard: if a draft was already created today (checked in `runs.csv` and in the Blogger draft list) the run skips. The Monday weekly preview is exempt. To override, run it manually with **force** ticked.
+- If the run fails or times out, a GitHub issue "daily-drafts run failed" is opened (or commented on) with a link to the run only. Nothing else is put in it because this repository is public.
+- Public logs never contain post titles, keywords, headings or the article text (a dry run in Actions prints only a summary).
+- `python old_posts.py triage` writes `backups/triage.csv` for all live posts (counts only on screen). `python old_posts.py revert` backs up, then reverts the 9 software posts to draft; `python old_posts.py restore` publishes them again with their original dates.
+- Labels: generic ones such as `News` are never added, and a label must appear in the post's own title, keywords or headings.
+- Featured image alt text reads "Cover image with the article title: ...". The meta description goes through the same banned and filler word list as the body (plus "ultimate", "comprehensive", "master", "discover").
+- Trust pages: paste `about-page.html`, `contact-page.html` and `disclaimer-page.html` into Blogger > Pages > New page (HTML view). Permalinks `/p/about.html`, `/p/contact.html`, `/p/disclaimer.html`.
+- Tests: `python tests/test_mocks.py` (no network, no Gemini, no Blogger).
