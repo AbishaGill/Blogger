@@ -231,6 +231,11 @@ def inspect_draft(title, creds):
     print("post id %s | %d <img> tag(s), %d <figure> tag(s) | updated %s" % (p["id"], len(srcs), c.count("<figure"), p.get("updated")))
     m = re.search(r"IMAGES:[^\n]*", c)
     print("top comment:", m.group(0)[:300] if m else "no IMAGES line")
+    first_p = c.lower().find("quick answer")
+    for m in re.finditer(r'<img[^>]+src="([^"]+)"', c):
+        pre = c[:m.start()]
+        print("   position:", "%s | after section %d of %d | %s Quick answer" % (m.group(1).split("/")[-1], len(re.findall(r"<h2\b", pre)),
+              len(re.findall(r"<h2\b", c)), "after" if 0 <= first_p < m.start() else "before"))
     for u in srcs:
         try:
             r = requests.get(u, timeout=30)

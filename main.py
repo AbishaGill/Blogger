@@ -1208,7 +1208,9 @@ def verify_saved_images(blogger, blog_id, saved, imgs, img_note):
         print("IMAGES: " + status)
         return status
     try:
-        post = blogger.posts().get(blogId=blog_id, postId=saved["id"]).execute()
+        # posts.get returns 404 for drafts, so read the draft list (with bodies) and find the post by id
+        items = blogger.posts().list(blogId=blog_id, status="DRAFT", fetchBodies=True, maxResults=50, orderBy="updated").execute().get("items", [])
+        post = next(i for i in items if i["id"] == saved["id"])
         found = len(re.findall(r"<img\b[^>]*src=\"[^\"]*/assets/", post.get("content", "")))
     except Exception as e:
         found = -1
