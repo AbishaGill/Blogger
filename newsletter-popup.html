@@ -1,160 +1,160 @@
 <!-- Newsletter popup TEMPLATE. Do not paste this file: run `python build_popup.py` to make newsletter-popup.ready.html (it fills in the endpoint
      from NEWSLETTER_ENDPOINT in main.py), then paste that file once into Blogger > Theme > Edit HTML, just before </body>. -->
 <script>
-(function () {
-  // ===== EDIT THESE =====================================================
-  var POPUP_ENABLED = true;
-  var DELAY_SECONDS = 30;                       // shows after 30 seconds ...
-  var SCROLL_SHARE  = 0.5;                      // ... or after 50 percent of the page is scrolled, whichever comes first
-  var SKIP_DAYS     = 7;                        // after it was shown, closed or used, stay away for 7 days
-  var PRIVACY_URL   = '/p/privacy-policy.html';
-  var CHECKLIST_URL = '/p/trading-checklist.html';
-  var ENDPOINT      = '{{ENDPOINT}}';           // filled in by build_popup.py from main.py
-  var STORE_KEY     = 'nlp_state_v1';
-  // ======================================================================
+  (function () {
+    // ===== EDIT THESE =====================================================
+    var POPUP_ENABLED = true;
+    var DELAY_SECONDS = 30;                       // shows after 30 seconds ...
+    var SCROLL_SHARE = 0.5;                      // ... or after 50 percent of the page is scrolled, whichever comes first
+    var SKIP_DAYS = 7;                        // after it was shown, closed or used, stay away for 7 days
+    var PRIVACY_URL = '/p/privacy-policy.html';
+    var CHECKLIST_URL = '/p/trading-checklist.html';
+    var ENDPOINT = '{{ENDPOINT}}';           // filled in by build_popup.py from main.py
+    var STORE_KEY = 'nlp_state_v1';
+    // ======================================================================
 
-  if (!POPUP_ENABLED) return;
-  if (!/^https:\/\//.test(ENDPOINT)) { if (window.console) console.warn('Newsletter popup: endpoint missing, run build_popup.py'); return; }
+    if (!POPUP_ENABLED) return;
+    if (!/^https:\/\//.test(ENDPOINT)) { if (window.console) console.warn('Newsletter popup: endpoint missing, run build_popup.py'); return; }
 
-  // Single post pages only (/YYYY/MM/slug.html). Never on the home page, search, labels, the privacy policy or other static pages,
-  // the Blogger preview, or inside an iframe.
-  try { if (window.top !== window.self) return; } catch (e) { return; }
-  if (/(^|\.)blogger\.com$/.test(location.hostname)) return;
-  if (!/^\/\d{4}\/\d{2}\/[^\/]+\.html$/.test(location.pathname)) return;
-  if (/preview|privacy/i.test(location.pathname + location.search)) return;
+    // Single post pages only (/YYYY/MM/slug.html). Never on the home page, search, labels, the privacy policy or other static pages,
+    // the Blogger preview, or inside an iframe.
+    try { if (window.top !== window.self) return; } catch (e) { return; }
+    if (/(^|\.)blogger\.com$/.test(location.hostname)) return;
+    if (!/^\/\d{4}\/\d{2}\/[^\/]+\.html$/.test(location.pathname)) return;
+    if (/preview|privacy/i.test(location.pathname + location.search)) return;
 
-  function load() { try { return JSON.parse(localStorage.getItem(STORE_KEY)) || {}; } catch (e) { return {}; } }
-  function save(patch) {
-    try { var o = load(); for (var k in patch) o[k] = patch[k]; localStorage.setItem(STORE_KEY, JSON.stringify(o)); } catch (e) {}
-  }
-  var st = load(), last = Math.max(st.shownAt || 0, st.closedAt || 0);
-  if (last && Date.now() - last < SKIP_DAYS * 864e5) return;
+    function load() { try { return JSON.parse(localStorage.getItem(STORE_KEY)) || {}; } catch (e) { return {}; } }
+    function save(patch) {
+      try { var o = load(); for (var k in patch) o[k] = patch[k]; localStorage.setItem(STORE_KEY, JSON.stringify(o)); } catch (e) { }
+    }
+    var st = load(), last = Math.max(st.shownAt || 0, st.closedAt || 0);
+    if (last) { if (SKIP_DAYS * 864e5 > Date.now() - last) return; }
 
-  var fired = false;
-  function trigger() {
-    if (fired) return;
-    fired = true;
-    window.removeEventListener('scroll', onScroll);
-    if (document.hidden) {
-      document.addEventListener('visibilitychange', function once() {
-        if (!document.hidden) { document.removeEventListener('visibilitychange', once); show(); }
+    var fired = false;
+    function trigger() {
+      if (fired) return;
+      fired = true;
+      window.removeEventListener('scroll', onScroll);
+      if (document.hidden) {
+        document.addEventListener('visibilitychange', function once() {
+          if (!document.hidden) { document.removeEventListener('visibilitychange', once); show(); }
+        });
+      } else { show(); }
+    }
+    var ticking = false;
+    function onScroll() {
+      if (ticking) return;
+      ticking = true;
+      requestAnimationFrame(function () {
+        ticking = false;
+        var doc = document.documentElement, total = Math.max(doc.scrollHeight, document.body.scrollHeight) - window.innerHeight;
+        if (total > 0) { if ((window.pageYOffset || doc.scrollTop) / total >= SCROLL_SHARE) trigger(); }
       });
-    } else { show(); }
-  }
-  var ticking = false;
-  function onScroll() {
-    if (ticking) return;
-    ticking = true;
-    requestAnimationFrame(function () {
-      ticking = false;
-      var doc = document.documentElement, total = Math.max(doc.scrollHeight, document.body.scrollHeight) - window.innerHeight;
-      if (total > 0 && (window.pageYOffset || doc.scrollTop) / total >= SCROLL_SHARE) trigger();
-    });
-  }
-  function start() {
-    setTimeout(trigger, DELAY_SECONDS * 1000);
-    window.addEventListener('scroll', onScroll, { passive: true });
-  }
-  if (document.readyState === 'complete') start(); else window.addEventListener('load', start);
-
-  function show() {
-    if (document.getElementById('nlp-root')) return;
-    var mobile = window.matchMedia('(max-width:599px)').matches;
-    var prev = document.activeElement;
-    save({ shownAt: Date.now() });
-
-    // Never a full-page overlay: a small card in the corner on desktop, a slim bar at the bottom on phones. No backdrop, the page stays usable.
-    var css = document.createElement('style');
-    css.textContent =
-      '#nlp-root{position:fixed;z-index:2147483000;right:16px;bottom:16px;width:340px;max-width:calc(100vw - 32px);font-family:inherit;color:#1b1b1b;' +
-      'background:#fff;border:1px solid #d0d0d0;border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.25);padding:16px 16px 12px;opacity:0;transform:translateY(12px);transition:opacity .25s,transform .25s}' +
-      '#nlp-root.nlp-in{opacity:1;transform:none}' +
-      '#nlp-root *{box-sizing:border-box}' +
-      '#nlp-root.nlp-m{left:0;right:0;bottom:0;width:auto;max-width:none;border-radius:12px 12px 0 0;border-width:1px 0 0;padding:10px 12px 10px}' +
-      '#nlp-root .nlp-x{position:absolute;top:2px;right:2px;width:44px;height:44px;border:0;border-radius:50%;background:transparent;color:#111;font-size:26px;line-height:1;cursor:pointer}' +
-      '#nlp-root .nlp-x:hover,#nlp-root .nlp-x:focus{background:#eee}' +
-      '#nlp-root .nlp-h{margin:0 44px 4px 0;font-size:17px;font-weight:700;line-height:1.25}' +
-      '#nlp-root.nlp-m .nlp-h{margin-bottom:6px;font-size:15px}' +
-      '#nlp-root .nlp-p{margin:0 0 10px;font-size:14px;line-height:1.4}' +
-      '#nlp-root.nlp-m .nlp-p{display:none}' +
-      '#nlp-root .nlp-row{display:flex;gap:8px}' +
-      '#nlp-root input[type=email]{flex:1 1 auto;min-width:0;padding:10px;font-size:16px;border:1px solid #888;border-radius:6px}' +
-      '#nlp-root .nlp-b{flex:0 0 auto;padding:10px 14px;font-size:15px;font-weight:700;color:#fff;background:#1a56db;border:0;border-radius:6px;cursor:pointer}' +
-      '#nlp-root .nlp-b:disabled{opacity:.6;cursor:default}' +
-      '#nlp-root .nlp-hp{position:absolute;left:-9999px;width:1px;height:1px;opacity:0}' +
-      '#nlp-root .nlp-msg{margin:6px 0 0;font-size:13px;line-height:1.4}' +
-      '#nlp-root .nlp-c{margin:8px 0 0;font-size:12px;line-height:1.35;color:#555}' +
-      '#nlp-root.nlp-m .nlp-c{margin-top:6px}' +
-      '#nlp-root a{color:#1a56db}' +
-      '@media (prefers-reduced-motion:reduce){#nlp-root{transition:none}}';
-
-    var root = document.createElement('div');
-    root.id = 'nlp-root';
-    root.className = mobile ? 'nlp-m' : '';
-    root.setAttribute('role', 'dialog');
-    root.setAttribute('aria-labelledby', 'nlp-h');
-    root.innerHTML =
-      '<button type="button" class="nlp-x" aria-label="Close">&times;</button>' +
-      '<p class="nlp-h" id="nlp-h">Get new articles by email</p>' +
-      '<p class="nlp-p">New posts on risk management and trading discipline. Educational only.</p>' +
-      '<form novalidate>' +
-      '<div class="nlp-row"><input type="email" name="email" required autocomplete="email" placeholder="you@example.com" aria-label="Email address">' +
-      '<button type="submit" class="nlp-b">Subscribe</button></div>' +
-      '<input class="nlp-hp" type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">' +
-      '<p class="nlp-msg" role="status" aria-live="polite"></p>' +
-      '<p class="nlp-c">Emails are used only for blog updates. See <a href="' + PRIVACY_URL + '">Privacy Policy</a>.</p>' +
-      '</form>';
-
-    // Keep clear of an AdSense anchor ad pinned to the bottom.
-    if (mobile) {
-      try {
-        var a = document.querySelector('ins.adsbygoogle[data-anchor-status="displayed"],ins.adsbygoogle[data-anchor-shown="true"]');
-        if (a) {
-          var r = a.getBoundingClientRect();
-          if (r.bottom >= window.innerHeight - 4 && r.height > 0) root.style.bottom = r.height + 'px';
-        }
-      } catch (e) {}
     }
-
-    document.head.appendChild(css);
-    document.body.appendChild(root);
-    var padBefore = document.body.style.paddingBottom;
-    if (mobile) document.body.style.paddingBottom = (root.offsetHeight + 8) + 'px';   // the bar never hides the last lines of the page
-    requestAnimationFrame(function () { requestAnimationFrame(function () { root.classList.add('nlp-in'); }); });
-
-    var form = root.querySelector('form'), msg = root.querySelector('.nlp-msg'), btn = root.querySelector('.nlp-b');
-
-    function close() {
-      document.removeEventListener('keydown', onKey, true);
-      save({ closedAt: Date.now() });
-      root.remove(); css.remove();
-      if (mobile) document.body.style.paddingBottom = padBefore;
-      try { if (prev && prev.focus) prev.focus({ preventScroll: true }); } catch (e) {}
+    function start() {
+      setTimeout(trigger, DELAY_SECONDS * 1000);
+      window.addEventListener('scroll', onScroll, { passive: true });
     }
-    function onKey(e) { if (e.key === 'Escape') { e.preventDefault(); close(); } }
-    document.addEventListener('keydown', onKey, true);
-    root.querySelector('.nlp-x').addEventListener('click', close);
+    if (document.readyState === 'complete') start(); else window.addEventListener('load', start);
 
-    form.addEventListener('submit', function (e) {
-      e.preventDefault();
-      var em = form.email.value.trim();
-      if (em.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(em)) {
-        msg.style.color = '#b00020'; msg.textContent = 'Please enter a valid email address.'; form.email.focus(); return;
+    function show() {
+      if (document.getElementById('nlp-root')) return;
+      var mobile = window.matchMedia('(max-width:599px)').matches;
+      var prev = document.activeElement;
+      save({ shownAt: Date.now() });
+
+      // Never a full-page overlay: a small card in the corner on desktop, a slim bar at the bottom on phones. No backdrop, the page stays usable.
+      var css = document.createElement('style');
+      css.textContent =
+        '#nlp-root{position:fixed;z-index:2147483000;right:16px;bottom:16px;width:340px;max-width:calc(100vw - 32px);font-family:inherit;color:#1b1b1b;' +
+        'background:#fff;border:1px solid #d0d0d0;border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.25);padding:16px 16px 12px;opacity:0;transform:translateY(12px);transition:opacity .25s,transform .25s}' +
+        '#nlp-root.nlp-in{opacity:1;transform:none}' +
+        '#nlp-root *{box-sizing:border-box}' +
+        '#nlp-root.nlp-m{left:0;right:0;bottom:0;width:auto;max-width:none;border-radius:12px 12px 0 0;border-width:1px 0 0;padding:10px 12px 10px}' +
+        '#nlp-root .nlp-x{position:absolute;top:2px;right:2px;width:44px;height:44px;border:0;border-radius:50%;background:transparent;color:#111;font-size:26px;line-height:1;cursor:pointer}' +
+        '#nlp-root .nlp-x:hover,#nlp-root .nlp-x:focus{background:#eee}' +
+        '#nlp-root .nlp-h{margin:0 44px 4px 0;font-size:17px;font-weight:700;line-height:1.25}' +
+        '#nlp-root.nlp-m .nlp-h{margin-bottom:6px;font-size:15px}' +
+        '#nlp-root .nlp-p{margin:0 0 10px;font-size:14px;line-height:1.4}' +
+        '#nlp-root.nlp-m .nlp-p{display:none}' +
+        '#nlp-root .nlp-row{display:flex;gap:8px}' +
+        '#nlp-root input[type=email]{flex:1 1 auto;min-width:0;padding:10px;font-size:16px;border:1px solid #888;border-radius:6px}' +
+        '#nlp-root .nlp-b{flex:0 0 auto;padding:10px 14px;font-size:15px;font-weight:700;color:#fff;background:#1a56db;border:0;border-radius:6px;cursor:pointer}' +
+        '#nlp-root .nlp-b:disabled{opacity:.6;cursor:default}' +
+        '#nlp-root .nlp-hp{position:absolute;left:-9999px;width:1px;height:1px;opacity:0}' +
+        '#nlp-root .nlp-msg{margin:6px 0 0;font-size:13px;line-height:1.4}' +
+        '#nlp-root .nlp-c{margin:8px 0 0;font-size:12px;line-height:1.35;color:#555}' +
+        '#nlp-root.nlp-m .nlp-c{margin-top:6px}' +
+        '#nlp-root a{color:#1a56db}' +
+        '@media (prefers-reduced-motion:reduce){#nlp-root{transition:none}}';
+
+      var root = document.createElement('div');
+      root.id = 'nlp-root';
+      root.className = mobile ? 'nlp-m' : '';
+      root.setAttribute('role', 'dialog');
+      root.setAttribute('aria-labelledby', 'nlp-h');
+      root.innerHTML =
+        '<button type="button" class="nlp-x" aria-label="Close">&times;</button>' +
+        '<p class="nlp-h" id="nlp-h">Get new articles by email</p>' +
+        '<p class="nlp-p">New posts on risk management and trading discipline. Educational only.</p>' +
+        '<form novalidate>' +
+        '<div class="nlp-row"><input type="email" name="email" required autocomplete="email" placeholder="you@example.com" aria-label="Email address">' +
+        '<button type="submit" class="nlp-b">Subscribe</button></div>' +
+        '<input class="nlp-hp" type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">' +
+        '<p class="nlp-msg" role="status" aria-live="polite"></p>' +
+        '<p class="nlp-c">Emails are used only for blog updates. See <a href="' + PRIVACY_URL + '">Privacy Policy</a>.</p>' +
+        '</form>';
+
+      // Keep clear of an AdSense anchor ad pinned to the bottom.
+      if (mobile) {
+        try {
+          var a = document.querySelector('ins.adsbygoogle[data-anchor-status="displayed"],ins.adsbygoogle[data-anchor-shown="true"]');
+          if (a) {
+            var r = a.getBoundingClientRect();
+            if (r.bottom >= window.innerHeight - 4) { if (r.height > 0) root.style.bottom = r.height + 'px'; }
+          }
+        } catch (e) { }
       }
-      btn.disabled = true;
-      // Success means "request sent", not "confirmed": no-cors hides the reply, and no email is sent.
-      var d = new URLSearchParams();
-      d.append('email', em);
-      d.append('source_url', location.origin + location.pathname);
-      d.append('website', form.website.value);       // honeypot: the Apps Script ignores filled ones
-      function fail() { btn.disabled = false; msg.style.color = '#b00020'; msg.textContent = 'Could not send right now. Please try again in a moment.'; }
-      try { fetch(ENDPOINT, { method: 'POST', mode: 'no-cors', body: d }).then(done).catch(fail); } catch (x) { fail(); }
-    });
-    function done() {
-      save({ subscribed: true, closedAt: Date.now() });
-      form.innerHTML = '<p class="nlp-msg" role="status" aria-live="polite" style="color:#0a6b2d;margin:0">Thanks, you are on the list. ' +
-        'Meanwhile, here is the free <a href="' + CHECKLIST_URL + '">trading checklist</a>.</p>';
+
+      document.head.appendChild(css);
+      document.body.appendChild(root);
+      var padBefore = document.body.style.paddingBottom;
+      if (mobile) document.body.style.paddingBottom = (root.offsetHeight + 8) + 'px';   // the bar never hides the last lines of the page
+      requestAnimationFrame(function () { requestAnimationFrame(function () { root.classList.add('nlp-in'); }); });
+
+      var form = root.querySelector('form'), msg = root.querySelector('.nlp-msg'), btn = root.querySelector('.nlp-b');
+
+      function close() {
+        document.removeEventListener('keydown', onKey, true);
+        save({ closedAt: Date.now() });
+        root.remove(); css.remove();
+        if (mobile) document.body.style.paddingBottom = padBefore;
+        try { if (prev) { if (prev.focus) prev.focus({ preventScroll: true }); } } catch (e) { }
+      }
+      function onKey(e) { if (e.key === 'Escape') { e.preventDefault(); close(); } }
+      document.addEventListener('keydown', onKey, true);
+      root.querySelector('.nlp-x').addEventListener('click', close);
+
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var em = form.email.value.trim();
+        if (em.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(em)) {
+          msg.style.color = '#b00020'; msg.textContent = 'Please enter a valid email address.'; form.email.focus(); return;
+        }
+        btn.disabled = true;
+        // Success means "request sent", not "confirmed": no-cors hides the reply, and no email is sent.
+        var d = new URLSearchParams();
+        d.append('email', em);
+        d.append('source_url', location.origin + location.pathname);
+        d.append('website', form.website.value);       // honeypot: the Apps Script ignores filled ones
+        function fail() { btn.disabled = false; msg.style.color = '#b00020'; msg.textContent = 'Could not send right now. Please try again in a moment.'; }
+        try { fetch(ENDPOINT, { method: 'POST', mode: 'no-cors', body: d }).then(done).catch(fail); } catch (x) { fail(); }
+      });
+      function done() {
+        save({ subscribed: true, closedAt: Date.now() });
+        form.innerHTML = '<p class="nlp-msg" role="status" aria-live="polite" style="color:#0a6b2d;margin:0">Thanks, you are on the list. ' +
+          'Meanwhile, here is the free <a href="' + CHECKLIST_URL + '">trading checklist</a>.</p>';
+      }
     }
-  }
-})();
+  })();
 </script>
